@@ -34,7 +34,7 @@ from .scene import CultivationScene, PlantInstance
 from .support import SupportContact, SupportLine, SupportPost, SupportSystem, SupportTie
 
 TRAINING_SYSTEMS = ("free", "planar", "v")
-CANOPIES = ("open", "leafy")
+CANOPIES = ("open", "leafy", "layered")
 BASE_PRESET = "trained_trellis_pendulous_audit_v7"
 VERSION = "field_architecture_v1"
 STATUS = "engineering_heuristic"
@@ -77,7 +77,7 @@ def _parameters(training: str, vigor: float, azimuth: float | None, canopy: str)
     params["leaf"]["transverse_arch_ratio"] = {
         "min": 0.04, "max": 0.10, "status": STATUS, "method": "absolute_curl_and_pubescence",
     }
-    if canopy == "leafy":
+    if canopy in {"leafy", "layered"}:
         # Contrast a broad, more robust crown with the open form. Intervene
         # before growth and contact resolution, keeping the same random draws.
         params["field_architecture"]["canopy"] = canopy
@@ -86,6 +86,16 @@ def _parameters(training: str, vigor: float, azimuth: float | None, canopy: str)
         ranges = params["internode"]["radius_cm_by_order"]
         for order, (lo, hi) in enumerate(((0.57, 0.70), (0.31, 0.40), (0.17, 0.21), (0.10, 0.125))):
             override_parameter(ranges[str(order)], min=lo, max=hi, status=STATUS, method="leafy_canopy")
+    if canopy == "layered":
+        # Keep the same sequence of bud and organ draws as the leafy control.
+        # Layering and the type of training change the realised blade area.
+        params["field_architecture"]["crown"] = {
+            "version": "layered/1", "status": STATUS,
+            "expansion": {"free": 1.20, "planar": 1.39, "v": 1.46}[training],
+            "basal_height_cm": 19.0, "full_height_cm": 47.0,
+        }
+        override_parameter(params["leaf"]["insertion_angle_deg_range"], min=48.0, max=110.0,
+                           status=STATUS, method="layered_crown")
     # Fewer opportunities to activate a bud than in the dense audit preset.
     # No per-photo targets, post-hoc pruning or independent fruit placement.
     growth = params["growth"]
@@ -158,8 +168,69 @@ def _pose(direction, **extra):
                 direction=list(direction), **extra)
 
 
-def _grow_axis(axis, start, parent, support, light, arm=0):
-    direction, guide = _guide(axis, parent, support, arm)
+def _fan_direction(axis, parent, support, arm, start):
+    """Distribute successive arms along the row while retaining the branch cone."""
+    raw, guide = _guide(axis, parent, support, arm)
+    if not axis.order or axis.order > 2 or not support.enabled:
+        return raw, guide
+    side = -1 if arm % 2 else 1
+    lane = 1 if (arm // 2) % 2 else -1
+    if axis.order == 1:
+        if support.mode == "v":
+            target = (lane * .59 + .24 * raw[0], -side, .48)
+        else:
+            target = (side, lane * .40 + .15 * raw[1], .50)
+    else:
+        # Secondary shoots fill gaps on either side of each leader. Below
+        # the first wire favour ascent, higher up retain some pendant tips.
+        lift = .72 if start[2] < 4.0 else .08
+        if support.mode == "v":
+            across = (side, .28 * lane, lift)
+        else:
+            # Maintain an outward component along the wire. Heading straight
+            # across can fold entire secondary forks back into the leader.
+            outward = math.copysign(.83, start[0])
+            bank = math.copysign(.35 if arm % 2 == 0 else .21, start[1] - support.lines[0].start[1])
+            across = (outward, bank, lift)
+        target = add(across, mul(raw, .48))
+    cone = (branch_direction_3d(parent, axis.azimuth_deg + offset, axis.branch_angle_deg)
+            for offset in range(0, 360, 15))
+    return max(cone, key=lambda d: dot(d, target)), guide
+
+
+def _wire_deflection(point, direction, support):
+    """Keep the advancing shoot on its side of a nearby horizontal wire."""
+    if support.mode != "planar":
+        return 0.
+    result = 0.
+    for line in support.lines:
+        _, y, z = line.start
+        if not line.start[0] <= point[0] <= line.end[0]:
+            continue
+        # Anticipate the next few cm rather than correcting a crossing
+        # after translating a whole axis and invalidating daughter nodes.
+        ahead = add(point, mul(direction, .46))
+        separation = math.hypot(ahead[2] - z, ahead[1] - y)
+        if separation < .82:
+            result += math.copysign(.55 * (1 - separation / .82), point[1] - y)
+    return result
+
+
+def _layer_leaf(leaf, crown, height_cm, remaining):
+    """Taper the youngest leaves, retain smaller blades on the old stem base."""
+    lower, upper = crown["basal_height_cm"], crown["full_height_cm"]
+    t = max(0., min(1., (height_cm - lower) / (upper - lower)))
+    factor = .54 + (crown["expansion"] - .54) * t * t * (3 - 2 * t)
+    factor *= (.69, .87)[remaining] if remaining < 2 else 1.
+    leaf.provenance["layered_expansion"] = dict(
+        status=STATUS, factor=factor, original_length_cm=leaf.length_cm, original_width_cm=leaf.width_cm)
+    leaf.length_cm = round(leaf.length_cm * factor, 3)
+    leaf.width_cm = round(leaf.width_cm * factor, 3)
+
+
+def _grow_axis(axis, start, parent, support, light, arm=0, crown=None):
+    direction, guide = (_fan_direction(axis, parent, support, arm, start) if crown
+                        else _guide(axis, parent, support, arm))
     axis.training_phase = "expand_then_lift" if guide else "unguided"
     axis.provenance["continuous_tangent_v140"] = True
     axis.training_target_direction = direction if guide else None
@@ -176,17 +247,26 @@ def _grow_axis(axis, start, parent, support, light, arm=0):
             # Gradual lift after radial expansion, towards the relevant wire.
             lateral_error = max(-1.0, min(1.0, guide.start[1] - point[1]))
             response = (0.0, 0.13 * lateral_error, 0.22 * fraction ** 2)
+            if crown:
+                # Let early forks lift into the crown and let upper branches
+                # spread first. The V keeps more space along each wire.
+                lift = .19 * fraction ** 2 + (.16 if start[2] < 3.2 else .012)
+                response = (.04 * axis.training_target_direction[0], .085 * lateral_error, lift)
         else:
             # Unguided productive tips can bend back down. Close to the soil,
             # bias continued growth upwards instead of clipping the organs.
             lift = 0.06 - 0.23 * axis.reproductive_load * fraction
             response = (0.0, 0.0, lift if point[2] > 1.45 else 0.25)
+        if crown and axis.order:
+            response = add(response, (0., _wire_deflection(point, bent, support), 0.))
         direction = unit(add(add(bent, response), light))
         part.provenance[KEY] = _pose(direction, input_incoming_direction=list(incoming))
         point = add(point, mul(direction, part.length_cm * SCALE))
+        if crown and node.leaf:
+            _layer_leaf(node.leaf, crown, point[2] / SCALE, len(axis.nodes) - index - 1)
         if node.id in forks:
             child_index, child = forks[node.id]
-            _grow_axis(child, point, direction, support, light, child_index)
+            _grow_axis(child, point, direction, support, light, child_index, crown)
 
 
 def _hanging_anchor(start, line, stems, ties):
@@ -410,7 +490,8 @@ def generate_field_plant(seed: int, training: str, *, vigor: float = 1.0, canopy
     """Generate one paired field hypothesis. Azimuth increases from +X to +Y.
 
     Vigor changes bud probabilities and growth budgets. At fixed seed,
-    canopy and vigor, light and training only change posture. A missing azimuth retains
+    vigor and open or leafy canopy, light and training only change posture. The
+    layered canopy also responds in blade area. A missing azimuth retains
     the baseline daily path without a persistent directional growth bias.
     """
     if isinstance(seed, bool) or not isinstance(seed, int):
@@ -434,9 +515,12 @@ def generate_field_plant(seed: int, training: str, *, vigor: float = 1.0, canopy
     _set_organ_form(plant)
     support = _support_plan(training)
     field = StratifiedLightField.from_parameters(params["light_competition"])
-    _grow_axis(plant.axes[0], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), support, light)
+    crown = params["field_architecture"].get("crown")
+    _grow_axis(plant.axes[0], (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), support, light, crown=crown)
     counts = _adapt(plant, support, field)
     plant.script_version += "+" + VERSION
+    if crown:
+        plant.script_version += "+" + crown["version"]
     plant.metadata["model_stage"] = "adapted"
     plant.metadata["field_architecture"] = {
         **params["field_architecture"], "version": VERSION, "scene_units_per_cm": SCALE,

@@ -34,7 +34,7 @@
       "id": "module.field_architecture",
       "type": "module",
       "label": "Uchuva de campo y conducción por luz y tutorado",
-      "summary": "Genera un árbol nodal reproducible y el soporte en coordenadas de planta. Compara crecimiento libre, espaldera y V con respuestas de ingeniería al vigor y la luz. La validación de aproximaciones geométricas deja pendiente la malla.",
+      "summary": "Genera un árbol nodal reproducible y el soporte en coordenadas de planta. Compara crecimiento libre, espaldera y V con respuestas de ingeniería al vigor y la luz. La copa por estratos distribuye las ramas a lo largo de las guías y adapta el área foliar antes de resolver contactos. La validación de aproximaciones geométricas deja pendiente la malla.",
       "paths": [
         "src/uchuva_lsystem/field_architecture.py",
         "scripts/generate_field_plant.py",
@@ -61,6 +61,8 @@
         "scripts/render_field_plant.py",
         "scripts/refine_field_plant.py",
         "scripts/compare_field_photos.py",
+        "scripts/project_field_foliage.py",
+        "tests/test_project_field_foliage.py",
         "src/uchuva_lsystem/blender_field_capture.py",
         "src/uchuva_lsystem/blender_field_surface.py",
         "src/uchuva_lsystem/blender_field_detail.py",
@@ -94,6 +96,10 @@
         {
           "path": "scripts/compare_field_photos.py",
           "locator": "def build_gallery"
+        },
+        {
+          "path": "scripts/project_field_foliage.py",
+          "locator": "def projected_fraction"
         },
         {
           "path": "src/uchuva_lsystem/blender_field_detail.py",
@@ -3165,6 +3171,32 @@
       ]
     },
     {
+      "id": "entrypoint.field_harvest",
+      "type": "entrypoint",
+      "label": "Cosecha simulada de la copa de campo y reproducción de la telemetría",
+      "summary": "Convierte una copia del modelo de campo LOD 2 en un ensayo de objetivo único con el CAD V8 de Robot-Cosechador. Trayectoria prescrita, corte y retención ideales, caída en cesta y control de desfase. La reproducción 3D usa las poses registradas y cámaras editoriales. Sin percepción ni validación de hardware.",
+      "paths": [
+        "scripts/field_harvest_trial.py",
+        "scripts/harvest_pose_replay.cc",
+        "tests/test_field_harvest_trial.py",
+        "docs/guides/cosecha_campo_gazebo.md"
+      ],
+      "evidence": [
+        {
+          "path": "scripts/field_harvest_trial.py",
+          "locator": "def prepare("
+        },
+        {
+          "path": "scripts/field_harvest_trial.py",
+          "locator": "def assess("
+        },
+        {
+          "path": "scripts/harvest_pose_replay.cc",
+          "locator": "int main("
+        }
+      ]
+    },
+    {
       "id": "entrypoint.harvest_pilot",
       "type": "entrypoint",
       "label": "Piloto de uchuva desmontable con carro 4WD y brazo de cinco GDL",
@@ -4369,6 +4401,17 @@
         {
           "path": "src/uchuva_lsystem/blender_field_capture.py",
           "locator": "build_geometry_from_morphology"
+        }
+      ]
+    },
+    {
+      "source": "entrypoint.field_harvest",
+      "relation": "depends_on",
+      "target": "module.static_plant",
+      "evidence": [
+        {
+          "path": "scripts/field_harvest_trial.py",
+          "locator": "gazebo/identity.json"
         }
       ]
     },

@@ -252,3 +252,61 @@ variaciones en la malla de vellosidad y en las huellas de frutos ocultos
 y tallos con iguales coordenadas de vértices. Se verifica la identidad de
 geometría entre RGB y máscara dentro de cada captura. Queda pendiente la
 reproducción binaria de la escena completa entre ejecuciones.
+
+## Copas por estratos
+
+En la tercera comparación se reutilizaron las tres fotos de arbustos
+y los RGB de `field_v3` de la columna derecha anterior. La nueva columna
+derecha cambia solo el árbol y los amarres derivados de sus nudos. A cada
+referencia se leyeron la pose, focal, diafragma, distancia de enfoque,
+resolución, iluminación y exposición final. Se mantuvieron 32 muestras y
+la misma versión de las superficies, el HDRI y la vegetación del suelo.
+La cámara sintética continúa siendo una aproximación a la foto real.
+
+| Vista | Tutor y semilla | Hojas | Cobertura anterior → nueva | Capachos visibles antes → ahora | Total |
+|---|---|---:|---:|---:|---:|
+| Diagonal | Espaldera 42 | 250 | 10,27 % → 13,79 % | 91 → 85 | 101 |
+| Frontal | V 17 | 207 | 3,51 % → 5,23 % | 73 → 54 | 75 |
+| Hilera | V 17 | 207 | 3,17 % → 4,34 % | 71 → 61 | 75 |
+
+La cobertura es la unión de los triángulos proyectados de las hojas del
+SDF sobre el cuadro completo, a triple resolución por eje. Ignora objetos
+delante de las hojas, transparencia y pliegues exclusivos de Blender.
+Las máscaras de capachos se verifican por separado en Blender y cuentan
+cualquier instancia con al menos un píxel visible. Ambas medidas dependen
+del encuadre. La tabla permite comparar cada fila consigo misma. Las
+semillas y el vigor difieren entre arbustos y la V aparece dos veces.
+El aumento de cobertura no demuestra por sí solo mayor realismo.
+
+En los primeros intentos de espaldera se detectaron un cruce con el
+alambre y separaciones insuficientes junto a bifurcaciones. Se conservaron
+los informes de esos ensayos. La guía final deja la rama secundaria al lado
+del plano de conducción en el que nació y modera la desviación transversal.
+Tras ajustar las posturas, las dos plantas pasaron la auditoría de malla,
+separaciones, suelo y orientación. Persisten intersecciones entre hojas
+admitidas por el criterio experimental. En las mallas de captura pasaron
+de 19 a 63 en espaldera y de 26 a 77 en V. Falta modelar la flexión al
+contacto. En las fotos la base se ve más despejada y las hileras continúan
+más allá del arbusto. Solo se simuló un ejemplar por escena.
+
+### Reproducción
+
+Usar la captura anterior de cada vista, conservada con el nombre
+`outputs/field_shape_1222/<vista>_campo/capture.json`. Ejemplo en PowerShell
+con el mismo Blender y los recursos de la guía de campo.
+
+```powershell
+python scripts/generate_field_plant.py --seed 42 --training planar --canopy layered --vigor 1 --light-azimuth-deg 225 --output outputs/copa/base
+blender --background --factory-startup --python-exit-code 1 --python scripts/refine_field_plant.py -- --plant outputs/copa/base/morphology_tree_seed_42.json --output outputs/copa/ajuste --clearance --trials 160 --lod 2
+blender --background --factory-startup --python-exit-code 1 --python scripts/render_field_plant.py -- --plant outputs/copa/ajuste/morphology_tree_seed_42.json --output outputs/copa/diagonal --camera-from outputs/field_shape_1222/diagonal_campo/capture.json --device OPTIX --assets outputs/assets_cache/polyhaven --samples 32
+python tests/check_field_capture.py outputs/copa/diagonal outputs/copa/ajuste/gazebo
+python scripts/project_field_foliage.py outputs/copa/diagonal/capture.json outputs/copa/ajuste/gazebo
+```
+
+Para la V usar otros directorios, semilla 17, `--training v --vigor 0.75`
+y referencias `front_campo` y `row_campo`. Verificar que el informe del
+ajuste tenga malla válida antes de usarlo. Para la galería conservar el
+formato de trípticos y añadir `"comparison": "canopy"` al manifiesto.
+Este modo comprueba la igualdad de la cámara, iluminación, exposición,
+semilla, escala y tutorado aunque cambien los centros de los capachos.
+La galería y el diagnóstico de proyección usan Pillow del entorno de visión.

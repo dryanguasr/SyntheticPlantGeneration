@@ -44,10 +44,12 @@ class PhotoGalleryTests(unittest.TestCase):
     def capture(self, folder):
         (self.root / folder / "capture.json").write_text(json.dumps(self.info), encoding="utf-8")
 
-    def generate(self, *cases, layout=None):
+    def generate(self, *cases, layout=None, comparison=None):
         spec = {"cases": cases}
         if layout is not None:
             spec["layout"] = layout
+        if comparison is not None:
+            spec["comparison"] = comparison
         self.manifest.write_text(json.dumps(spec), encoding="utf-8")
         build_gallery(self.manifest, self.output)
         return self.output.read_text(encoding="utf-8")
@@ -188,4 +190,45 @@ class PhotoGalleryTests(unittest.TestCase):
         self.capture("old")
         with self.assertRaisesRegex(ValueError, "sin objetivo"):
             self.generate(case, layout="triptych")
+        self.assertFalse(self.output.exists())
+
+    def test_canopy_comparison_is_opt_in_and_keeps_render_controls(self):
+        case = self.make_plant()
+        self.info.update(training="v", metres_per_scene_unit=0.125, surface="field_v3",
+                         environment=dict(daylight=dict(profile="overcast_soft", azimuth_deg=14),
+                                          environment_map="sky", metering=dict(final_ev=1.5)),
+                         calyx_centers_m={"unit": [0, 0, 1]})
+        self.capture("old")
+        self.info["calyx_centers_m"] = {"other": [0, 0, 1.5]}
+        self.capture("now")
+        with self.assertRaisesRegex(ValueError, "centros"):
+            self.generate(case, layout="triptych")
+        self.info["morphology_sha256"] = "b" * 64
+        for key, new, error in (
+            ("seed", 3, "semilla"), ("training", "planar", "tutorado"),
+            ("metres_per_scene_unit", .25, "escala"), ("surface", "field_v2", "field_v3"),
+            ("camera", dict(self.info["camera"], lens_mm=35), "cámara"),
+            ("environment", dict(self.info["environment"], metering=dict(final_ev=1.2)), "exposición"),
+            ("environment", dict(self.info["environment"], environment_map="other"), "entorno"),
+            ("environment", dict(self.info["environment"], daylight=dict(profile="clear_midday")), "iluminación"),
+        ):
+            old, self.info[key] = self.info[key], new
+            self.capture("now")
+            with self.assertRaisesRegex(ValueError, error):
+                self.generate(case, layout="triptych", comparison="canopy")
+            self.info[key] = old
+        self.capture("now")
+        with self.assertRaisesRegex(ValueError, "árbol"):
+            self.generate(case, layout="triptych")
+        page = self.generate(case, layout="triptych", comparison="canopy")
+        self.assertEqual(re.findall("<figcaption><b>(.*?)</b>", page),
+                         ["FOTO REAL", "Render anterior", "Copa nueva"])
+
+    def test_canopy_comparison_never_loosens_detail_or_pair_checks(self):
+        with self.assertRaisesRegex(ValueError, "tríptico"):
+            self.generate(dict(self.case, baseline="old"), layout="triptych", comparison="canopy")
+        with self.assertRaisesRegex(ValueError, "tríptico"):
+            self.generate(self.make_plant(), comparison="canopy")
+        with self.assertRaisesRegex(ValueError, "surface"):
+            self.generate(self.case, comparison="unknown")
         self.assertFalse(self.output.exists())

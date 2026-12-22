@@ -1,12 +1,66 @@
-"""Projection and surface checks that do not require Blender."""
+"""Projection and surface checks. The optional camera replay uses no renders."""
+import json
 import math
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 
-from uchuva_lsystem.blender_field_capture import _exposure_correction, _frame_offset
+from uchuva_lsystem.blender_field_capture import _camera, _exposure_correction, _frame_offset, _read_reference
 from uchuva_lsystem.blender_field_detail import _blade_channels
 
 
 class FieldDetailTests(unittest.TestCase):
+    def test_plant_replay_requires_matching_resolution_lighting_and_valid_optics(self):
+        camera = dict(view="plant", width=720, height=960, target_reproductive_id=None,
+                      azimuth_deg=12, elevation_deg=6, lens_mm=32, sensor_width_mm=36,
+                      clip_start=.008, clip_end=300, focus_distance_bu=21.5,
+                      depth_of_field=dict(enabled_for_rgb=True, fstop=5.6),
+                      intrinsic_matrix=[[640, 0, 360], [0, 640, 480], [0, 0, 1]],
+                      matrix_world=[[1, 0, 0, 5], [0, 1, 0, 2], [0, 0, 1, 9], [0, 0, 0, 1]])
+        source = dict(schema_version="field_capture/1", surface="field_v3", camera=camera,
+                      environment=dict(daylight=dict(profile="overcast_soft"), metering=dict(final_ev=1.3)))
+        default = dict(view=None, light=None, surface="field_v3", width=None, height=None)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "capture.json"
+            path.write_text(json.dumps(source), encoding="utf-8")
+            self.assertEqual(_read_reference(path, **default), source)
+            for change in (dict(view="detail"), dict(width=960), dict(height=540),
+                           dict(surface="field_v2"), dict(light="clear_midday")):
+                with self.assertRaises(ValueError):
+                    _read_reference(path, **{**default, **change})
+            for change in (dict(view="branch"), dict(target_reproductive_id="fruit"),
+                           dict(matrix_world=[[1]]), dict(clip_start=400), dict(lens_mm=math.nan),
+                           dict(focus_distance_bu=0), dict(depth_of_field=dict(enabled_for_rgb=False))):
+                path.write_text(json.dumps(dict(source, camera={**camera, **change})), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    _read_reference(path, **default)
+
+    @unittest.skipUnless("bpy" in sys.modules, "Requires Blender for the in-memory camera")
+    def test_plant_replay_uses_original_optics_and_no_geometry(self):
+        import bpy
+        from mathutils import Matrix
+
+        scene = bpy.context.scene
+        original = scene.camera
+        existing = set(bpy.data.objects)
+        fixture = SimpleNamespace(type="MESH", hide_render=False, matrix_world=Matrix.Identity(4),
+                                  bound_box=[(x, y, z) for x in (-4, 3) for y in (-2, 2) for z in (0, 9)])
+        try:
+            first, source = _camera([fixture], "plant", -153, 1280, 720, None, None, 4, 5.6,
+                                    [.505, .645, .318, .67])
+            replay, pose = _camera([], "plant", None, 1280, 720, None, None, None, None, reference=source)
+            self.assertEqual(first.matrix_world, replay.matrix_world)
+            self.assertEqual(first.data.dof.focus_distance, replay.data.dof.focus_distance)
+            self.assertEqual(source, {**pose, "name": source["name"]})
+        finally:
+            scene.camera = original
+            for camera in set(bpy.data.objects) - existing:
+                data = camera.data
+                bpy.data.objects.remove(camera, do_unlink=True)
+                bpy.data.cameras.remove(data)
+
     def test_exposure_handles_dark_beds_without_affecting_bright_frames(self):
         self.assertEqual(_exposure_correction(0.1, 2.25), 2.25)
         self.assertEqual(_exposure_correction(0.1, 3.0), 3)

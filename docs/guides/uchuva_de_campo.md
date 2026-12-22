@@ -9,7 +9,8 @@ disponibles.
 La [guía de comparación fotográfica](comparacion_fotografica_uchuva.md)
 explica cómo repetir los encuadres de campo y comparar dos versiones
 del render junto a cada fotografía de entrenamiento, tanto en detalle
-como en vistas de arbustos completos.
+como en vistas de arbustos completos. Para usar el mismo árbol con la
+pinza y la cesta del CAD V8, ver los [ensayos de cosecha](cosecha_campo_gazebo.md).
 
 ## Generar una planta
 
@@ -34,8 +35,9 @@ Una cuenta de cero todavía requiere auditoría de la malla.
 | `--light-azimuth-deg` | Sesgo de crecimiento desde +X hacia +Y en grados. Rota las muestras de luz diaria. Sin esta opción se conserva la iluminación de crecimiento de referencia sin sesgo lateral adicional. |
 | `--vigor` | De 0,7 a 1,3, por defecto 1. Cambia el presupuesto de crecimiento y la probabilidad de ramificación. |
 | `--canopy open` o `leafy` | Copa abierta por defecto o láminas más grandes y ejes más gruesos. |
+| `--canopy layered` | Guía las ramas por estratos y cambia la expansión de las hojas según altura, posición en el brote y tutorado. |
 
-Para aislar el efecto del tutorado, variar únicamente `--training` y el
+Con `open` o `leafy`, para aislar el cambio de postura variar únicamente `--training` y el
 directorio. A semilla, vigor y copa constantes se conservan arquitectura
 nodal, dimensiones, identidades y estados de los órganos. Se modifican las
 posturas. La búsqueda usa la tangente de cada rama, la competencia por
@@ -43,6 +45,19 @@ claros en estratos, la dirección de gravedad del capacho y el espacio
 disponible. Las dimensiones de los tutores, ángulos, vigor y respuestas a
 la luz son `engineering_heuristic`. El modelo no calcula viento, nutrición,
 agua, fotosíntesis ni tensión de las cuerdas.
+
+Con `layered` se conserva la secuencia de nudos, yemas y órganos de
+`leafy`. Los brazos de la espaldera se distribuyen en el sentido de la
+hilera y los brotes laterales tienden a permanecer en su lado del alambre.
+En V se alternan los lados y se reparte el crecimiento por el largo de
+ambas guías. Las ramas bajas ascienden antes que las altas. En crecimiento
+libre se conserva el cono sin guía. Las hojas basales y las dos últimas
+de cada eje son más pequeñas. Entre 19 y 47 cm sobre el suelo la expansión
+se interpola suavemente hacia un máximo que depende del tutorado. Las
+dimensiones se registran en la morfología antes de resolver contactos.
+Los factores y las alturas son hipótesis visuales sin calibración. El perfil
+no simula poda ni desprendimiento de hojas. Ver la
+[comparación a cámara fija](comparacion_fotografica_uchuva.md#copas-por-estratos).
 
 ## Comprobar las mallas y capturar una vista
 
@@ -94,7 +109,8 @@ Las esferas pueden sobrestimar el volumen. Hojas y amarres son visuales.
 Se omiten las flores y las bayas separadas. No hay flexión ni desprendimiento.
 La prueba de contacto en Gazebo Harmonic usa una esfera de 3 mm de radio
 sobre el capacho más alto y gravedad reducida. Verifica el identificador
-del contacto. Faltan ensayos de interacción con el robot y medidas de
+del contacto. El [ensayo con robot](cosecha_campo_gazebo.md) prepara una
+copia para desprender un objetivo. Quedan pendientes las medidas de
 rendimiento en hileras.
 
 ```bash

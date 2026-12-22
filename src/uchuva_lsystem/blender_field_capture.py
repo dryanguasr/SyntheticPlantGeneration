@@ -9,7 +9,8 @@ from .blender_annotations import camera_metadata
 from .blender_capture_optimized import binary_geometry_digest, CaptureSession
 from .blender_cultivation_floor import apply_cultivation_floor
 from .blender_environment import (
-    _terrain_height_at, apply_lighting_profile, audit_plant_ground_clearance, create_outdoor_environment,
+    LIGHTING_PROFILES, _terrain_height_at, apply_lighting_profile, audit_plant_ground_clearance,
+    create_outdoor_environment,
 )
 from .blender_field_surface import apply_field_surfaces, field_ground, shape_field_flowers
 from .blender_geometry import (
@@ -105,11 +106,42 @@ def _frame_offset(points, frame_box, focal_ratio, aspect):
     return mid_x - distance * slope_x, mid_y - distance * slope_y, distance
 
 
+def _read_reference(path, *, view, light, surface, width, height):
+    """Only field_v3 plant views have the fixed optical contract replayed here."""
+    reference = json.loads(path.read_text(encoding="utf-8-sig"))
+    camera = reference["camera"]
+    profile = reference["environment"]["daylight"]["profile"]
+    if (reference["schema_version"] != "field_capture/1" or reference["surface"] != "field_v3"
+            or surface != "field_v3" or camera["view"] != "plant" or view not in (None, "plant")
+            or camera["target_reproductive_id"] is not None or camera.get("reference_box_cxcywh") is not None):
+        raise ValueError("--camera-from requiere una captura de planta completa en field_v3")
+    if profile not in LIGHTING_PROFILES or light not in (None, profile):
+        raise ValueError("El perfil de luz debe coincidir con la captura de referencia")
+    for size, expected in ((width, camera["width"]), (height, camera["height"])):
+        if type(expected) is not int or not 128 <= expected <= 2048 or size not in (None, expected):
+            raise ValueError("La resolución debe coincidir con la captura de referencia")
+    for key, n in (("matrix_world", 4), ("intrinsic_matrix", 3)):
+        rows = camera[key]
+        if len(rows) != n or any(len(r) != n or not all(map(math.isfinite, r)) for r in rows):
+            raise ValueError("Matriz de cámara inválida")
+    if (not math.isfinite(reference["environment"]["metering"]["final_ev"])
+            or not math.isfinite(camera["azimuth_deg"]) or not -80 <= camera["elevation_deg"] <= 80
+            or camera["depth_of_field"]["enabled_for_rgb"] is not True
+            or not 0.1 <= camera["depth_of_field"]["fstop"] <= 128
+            or not all(math.isfinite(camera[k]) and camera[k] > 0 for k in
+                       ("lens_mm", "sensor_width_mm", "clip_start", "clip_end", "focus_distance_bu"))
+            or camera["clip_start"] >= camera["clip_end"]):
+        raise ValueError("Parámetros ópticos inválidos")
+    return reference
+
+
 def _camera(objects, view, azimuth, width, height, target_id, frame_box, elevation, fstop,
-            plant_frame=None):
+            plant_frame=None, *, reference=None):
     import bpy
     from mathutils import Vector
 
+    if reference is not None:
+        azimuth, elevation = reference["azimuth_deg"], reference["elevation_deg"]
     angle = math.radians(azimuth)
     # Keep the far edge of the finite bed above the wide plant frame.
     slope = 0.43 if view == "plant" else 0.34
@@ -124,6 +156,21 @@ def _camera(objects, view, azimuth, width, height, target_id, frame_box, elevati
     scene.camera = camera
     camera.rotation_euler = rotation.to_euler()
     data.sensor_fit = "HORIZONTAL"
+    if reference is not None:
+        # Reuse the original track-quaternion calculation. Decomposing the
+        # rounded matrix would perturb the Euler angles. Never refit the crown.
+        camera.location = tuple(row[3] for row in reference["matrix_world"][:3])
+        data.sensor_width, data.lens = reference["sensor_width_mm"], reference["lens_mm"]
+        data.clip_start, data.clip_end = reference["clip_start"], reference["clip_end"]
+        data.dof.use_dof = reference["depth_of_field"]["enabled_for_rgb"]
+        data.dof.aperture_fstop = reference["depth_of_field"]["fstop"]
+        data.dof.focus_distance = reference["focus_distance_bu"]
+        bpy.context.view_layer.update()
+        actual = camera_metadata(camera, width, height)
+        if (any(actual[k] != reference[k] for k in actual if k != "name")
+                or not math.isclose(data.dof.focus_distance, reference["focus_distance_bu"], rel_tol=1e-6)):
+            raise ValueError("Blender no reprodujo la posición o la óptica registradas")
+        return camera, {**reference, **actual}
     data.sensor_width, data.clip_start, data.clip_end = 36, 0.008, 300
     data.lens = 32 if plant_frame else (45 if view == "plant" else 58)
     picked = None
@@ -249,7 +296,7 @@ def _exposure_correction(median, maximum_ev):
     return max(-1.5, min(maximum_ev, 2.3 * math.log2((115 / 255) / max(0.02, median))))
 
 
-def _expose(scene, path, *, maximum_ev, whole_frame=False):
+def _expose(scene, path, *, maximum_ev, whole_frame=False, locked_ev=None):
     """Meter the rendered frame, without consulting labels or moving the camera."""
     import bpy
     image = bpy.data.images.load(str(path), check_existing=False)
@@ -267,23 +314,41 @@ def _expose(scene, path, *, maximum_ev, whole_frame=False):
                                    0.114 * pixels[i + 2] for i in offsets)
     finally:
         bpy.data.images.remove(image)
-    delta = _exposure_correction(median, maximum_ev)
-    scene.view_settings.exposure += delta
+    initial_ev = scene.view_settings.exposure
+    delta = _exposure_correction(median, maximum_ev) if locked_ev is None else locked_ev - initial_ev
+    scene.view_settings.exposure = initial_ev + delta
+    if locked_ev is not None and scene.view_settings.exposure != locked_ev:
+        raise ValueError("No se pudo mantener la exposición de referencia")
     bpy.data.images["Render Result"].save_render(str(path), scene=scene)
     return dict(initial_median_srgb=median, correction_ev=delta, maximum_ev=maximum_ev,
                 region="full" if whole_frame else "central",
-                final_ev=scene.view_settings.exposure, status="engineering_heuristic")
+                final_ev=scene.view_settings.exposure, status="engineering_heuristic",
+                **({"locked_to_reference": True} if locked_ev is not None else {}))
 
 
 def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth, target_id,
                  width, samples, device, surface, frame_box=None, elevation=None, fstop=None,
-                 plant_frame=None, height=None):
+                 plant_frame=None, height=None, camera_from=None):
     import bpy
 
     if not bpy.app.background:
         raise RuntimeError("Usa Blender en segundo plano con --factory-startup")
     if output.exists():
         raise FileExistsError(output)
+    reference = None
+    if camera_from is not None:
+        if any(v is not None for v in (azimuth, elevation, fstop, target_id, frame_box, plant_frame)):
+            raise ValueError("--camera-from no admite cambios de posición, objetivo, enfoque o apertura")
+        reference = _read_reference(camera_from, view=view, light=light, surface=surface,
+                                    width=width, height=height)
+        source = reference["camera"]
+        view, azimuth = source["view"], source["azimuth_deg"]
+        width, height = source["width"], source["height"]
+        light = reference["environment"]["daylight"]["profile"]
+    view = "branch" if view is None else view
+    azimuth = -70.0 if azimuth is None else azimuth
+    width = 960 if width is None else width
+    light = "clear_midday" if light is None else light
     if not (128 <= width <= 2048 and 1 <= samples <= 512 and math.isfinite(azimuth)):
         raise ValueError("Ancho 128–2048, muestras 1–512 y azimut finito requeridos")
     if target_id and view == "plant":
@@ -308,6 +373,10 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
                   parameter_preset=plant.parameter_preset, training=recipe["training"],
                   morphology_sha256=digest(plant.to_dict()),
                   metres_per_scene_unit=0.01 / CM_TO_BLENDER_UNIT, human_validation="pending")
+    if reference is not None:
+        if any(common[k] != reference[k] for k in ("seed", "training", "metres_per_scene_unit")):
+            raise ValueError("La semilla, el tutorado y la escala deben coincidir con la referencia")
+        common["camera_reference_sha256"] = digest(reference)
     output.mkdir(parents=True)
     cleanup_scene(include_hidden=True)
     scene = bpy.context.scene
@@ -316,6 +385,9 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
     folded = surface == "field_v3"
     detailed = folded or surface == "field_v2"
     terrain, environment = _environment(plant.seed, assets, light, pasture=detailed, mixed_bed=folded)
+    if reference is not None and any(environment[k] != reference["environment"][k]
+                                     for k in ("daylight", "environment_map")):
+        raise ValueError("La iluminación y el mapa de entorno deben coincidir con la referencia")
     materials = create_project_materials(plant.seed)
     layout = CultivationScene("field", VERSION, plant.seed, [PlantInstance(PLANT_ID, plant.seed)],
                               support_system=field_support(plant))
@@ -335,7 +407,8 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
     if view == "plant" and not plant_frame:
         framing.extend(o for o in scene.objects if o.get("uchuva_plant_role") == "support")
     camera, pose = _camera(framing, view, azimuth, width, height, target_id, frame_box,
-                           elevation, fstop, plant_frame)
+                           elevation, fstop, plant_frame,
+                           reference=reference["camera"] if reference is not None else None)
     centers = {o["uchuva_reproductive_id"]: [v * common["metres_per_scene_unit"]
                                            for v in o.matrix_world.translation]
                for o in objects if o.get("uchuva_semantic_class") == "calyx"}
@@ -364,7 +437,8 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
     wide = folded and view == "plant"
     maximum_ev = 1.8 if wide else (3.0 if detailed else 2.25)
     environment["metering"] = _expose(scene, Path(scene.render.filepath), maximum_ev=maximum_ev,
-                                     whole_frame=wide)
+                                     whole_frame=wide, locked_ev=reference["environment"]["metering"]["final_ev"]
+                                     if reference is not None else None)
     camera.data.dof.use_dof = False
     with CaptureSession(scene, {}, {}, 0, camera) as session:
         mask = session.mask(camera, output, width=width, height=height)

@@ -150,6 +150,33 @@ class FieldArchitectureTests(unittest.TestCase):
             return sum(n.leaf.length_cm * n.leaf.width_cm for a in axes(plant.axes) for n in a.nodes)
         self.assertGreater(area_proxy(leafy), area_proxy(open_plant))
 
+    def test_layers_change_lateral_spread_and_leaf_area_without_new_buds(self):
+        paired = {}
+        for training in TRAINING_SYSTEMS:
+            before = self.plants[training]
+            plant = generate_field_plant(2, training, canopy="layered")
+            self.assertFalse(validate_morphology_tree(plant)["errors"])
+            self.assertEqual(plant.to_dict(), Plant.from_dict(plant.to_dict()).to_dict())
+            self.assertEqual(plant.metadata["field_architecture"]["crown"]["status"], "engineering_heuristic")
+            for a, b in zip(anatomy(before), anatomy(plant), strict=True):
+                self.assertEqual(a[:4] + a[5:7] + a[9:], b[:4] + b[5:7] + b[9:])
+            frames = replay(plant)[0]
+            for tie, contact in zip(field_support(plant).ties, field_support(plant).contacts, strict=True):
+                self.assertLess(math.dist(tie.start, frames[contact.organ_id][0]), 1e-9)
+            leaves = [n.leaf for a in axes(plant.axes) for n in a.nodes]
+            self.assertLess(leaves[0].provenance["layered_expansion"]["factor"], 1)
+            for leaf in leaves:
+                control = leaf.provenance["layered_expansion"]
+                for dim in ("length_cm", "width_cm"):
+                    self.assertAlmostEqual(getattr(leaf, dim), control["original_" + dim] * control["factor"],
+                                           delta=.00051)
+            paired[training] = plant
+        self.assertEqual(len({p.metadata["effective_parameters_sha256"] for p in paired.values()}), 3)
+        for name in ("planar", "v"):
+            early = [a.internodes[0].provenance[KEY]["direction"] for a in paired[name].axes[0].child_axes]
+            k = 0 if name == "planar" else 1
+            self.assertLess(early[0][k] * early[1][k], 0.)
+
     def test_tie_exemption_only_at_declared_attachment(self):
         tie = dict(uchuva_plant_id=PLANT_ID, uchuva_organ_id="tie_0", uchuva_plant_role="support",
                    uchuva_support_attachment_node_id="axis_0_node_5", uchuva_require_declared_contact=True)

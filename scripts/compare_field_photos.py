@@ -85,7 +85,7 @@ def panel(image, box, label, caption, frame_ratio, variant="", *, zoom_box=None)
     </figure>"""
 
 
-def rendered(folder, reference, frame_ratio, *, previous=False, triptych=False):
+def rendered(folder, reference, frame_ratio, *, previous=False, triptych=False, canopy=False):
     info = json.loads(local(folder, "capture.json").read_text(encoding="utf-8-sig"))
     camera = info["camera"]
     if info["rgb"] != "rgb.png":
@@ -113,6 +113,8 @@ def rendered(folder, reference, frame_ratio, *, previous=False, triptych=False):
     image = preview(local(folder, "rgb.png"), size=(width, height))
     version = "anterior" if previous else "actual"
     label = f"BLENDER · {version.upper()}" if triptych else "BLENDER"
+    if canopy:
+        label = "Render anterior" if previous else "Copa nueva"
     caption = f"Semilla {info['seed']}"
     if not triptych:
         caption = f"Versión {version} · {caption}"
@@ -137,10 +139,27 @@ def same_camera(a, b):
     return True
 
 
-def article(root, case, index, *, triptych=False):
+def _check_canopy_pair(current, prior):
+    """Allow another tree, keeping optical and environmental controls fixed."""
+    if current["camera"] != prior["camera"]:
+        raise ValueError("La cámara de planta debe reproducirse exactamente")
+    if current["surface"] != "field_v3" or prior["surface"] != "field_v3":
+        raise ValueError("La comparación de copa requiere dos capturas field_v3")
+    if (current["training"] != prior["training"]
+            or current["metres_per_scene_unit"] != prior["metres_per_scene_unit"]):
+        raise ValueError("Deben coincidir el tutorado y la escala")
+    a, b = current["environment"], prior["environment"]
+    if (a["daylight"] != b["daylight"] or a["environment_map"] != b["environment_map"]
+            or a["metering"]["final_ev"] != b["metering"]["final_ev"]):
+        raise ValueError("Deben coincidir la iluminación, el entorno y la exposición")
+
+
+def article(root, case, index, *, triptych=False, canopy=False):
     if triptych and not case.get("baseline"):
         raise ValueError("El tríptico requiere una versión anterior en baseline")
     plant = case.get("view") == "plant"
+    if canopy and not (triptych and plant):
+        raise ValueError("La comparación de copa requiere un tríptico de planta completa")
     photo = local(root, case["photo"], train=not plant)
     if photo.suffix.lower() not in {".jpg", ".jpeg"}:
         raise ValueError("Se esperaba una fotografía JPG")
@@ -159,16 +178,22 @@ def article(root, case, index, *, triptych=False):
     image = preview(photo)
     frame_ratio = image[1] / image[2] if plant else 4 / 3
     real = panel(image, box, "FOTO REAL", caption, frame_ratio)
-    render, capture = rendered(local(root, case["render"]), box, frame_ratio, triptych=triptych)
+    render, capture = rendered(local(root, case["render"]), box, frame_ratio, triptych=triptych, canopy=canopy)
     baseline = ""
     if case.get("baseline"):
         baseline, prior = rendered(local(root, case["baseline"]), box, frame_ratio,
-                                   previous=True, triptych=triptych)
+                                   previous=True, triptych=triptych, canopy=canopy)
         if not same_camera(capture["camera"], prior["camera"]):
             raise ValueError("La versión anterior debe conservar la cámara y el objetivo")
-        if (not capture.get("morphology_sha256") or capture["morphology_sha256"] != prior.get("morphology_sha256")
-                or capture["seed"] != prior["seed"]):
-            raise ValueError("La versión anterior debe conservar el árbol morfológico")
+        if not capture.get("morphology_sha256") or not prior.get("morphology_sha256"):
+            raise ValueError("Falta la identidad del árbol morfológico")
+        if capture["seed"] != prior["seed"]:
+            raise ValueError("Debe conservarse la semilla")
+        if canopy:
+            _check_canopy_pair(capture, prior)
+        elif (capture["morphology_sha256"] != prior["morphology_sha256"]
+              or capture.get("calyx_centers_m") != prior.get("calyx_centers_m")):
+            raise ValueError("La versión anterior debe conservar el árbol morfológico y los centros de los capachos")
     layout = "triptych" if triptych else "paired" if baseline else "single"
     comparisons = baseline + render if triptych else render + baseline
     comments = "".join(
@@ -193,6 +218,9 @@ def build_gallery(manifest: Path, output: Path):
     layout = spec.get("layout", "pair")
     if layout not in ("pair", "triptych"):
         raise ValueError("El formato debe ser pair o triptych")
+    comparison = spec.get("comparison", "surface")
+    if comparison not in ("surface", "canopy"):
+        raise ValueError("La comparación debe ser surface o canopy")
     cases = spec["cases"]
     if not isinstance(cases, list) or not cases:
         raise ValueError("Se requiere al menos una comparación")
@@ -201,7 +229,8 @@ def build_gallery(manifest: Path, output: Path):
         try:
             if not isinstance(case["title"], str) or not case["title"].strip():
                 raise ValueError("Falta el título")
-            pages.append(article(manifest.parent, case, index, triptych=layout == "triptych"))
+            pages.append(article(manifest.parent, case, index, triptych=layout == "triptych",
+                                 canopy=comparison == "canopy"))
             buttons.append(f'<button aria-controls="case-{index}">{index:02d} · {escape(case["title"])}</button>')
         except (KeyError, ValueError, OSError, TypeError, AttributeError) as exc:
             raise ValueError(f"Caso {index} — {exc}") from exc
