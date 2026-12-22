@@ -91,6 +91,16 @@ LIGHTING_PROFILES: dict[str, dict[str, Any]] = {
 
 
 GROUND_VEGETATION_PROFILES: dict[str, list[dict[str, Any]]] = {
+    # Widths and heights in the field recipe's 8 units/m. These clumps are
+    # contextual approximations, not observations of the species present.
+    "field_understory": [
+        dict(name="lolium_perenne_like", count=540, height_range=(0.46, 1.68),
+             width_range=(0.020, 0.065), material="lolium"),
+        dict(name="kikuyu_like", count=640, height_range=(0.22, 0.86),
+             width_range=(0.022, 0.060), material="kikuyu"),
+        dict(name="broadleaf_weeds_like", count=180, height_range=(0.18, 0.72),
+             width_range=(0.10, 0.31), material="weed"),
+    ],
     "isolated_neutral": [
         {
             "name": "lolium_perenne_like",

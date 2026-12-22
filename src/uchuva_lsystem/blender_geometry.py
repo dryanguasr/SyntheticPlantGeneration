@@ -545,6 +545,7 @@ def _create_reproductive_unit_at_node(
             length=calyx_length,
             width=calyx_radius * 2.0,
             ribs=unit.calyx.ribs,
+            ridge_pattern=unit.calyx.provenance.get("ridge_pattern"),
             openness=unit.calyx.openness,
             inflation=unit.calyx.inflation,
             profile=unit.calyx.profile,
@@ -650,6 +651,7 @@ def create_calyx_mesh(
     location: object | None = None,
     longitudinal_axis: object | None = None,
     stable_gravity_frame: bool = False,
+    ridge_pattern: str | None = None,
     annotation_context: dict[str, str] | None = None,
     reproductive_id: str = "",
     calyx_state: str = "",
@@ -667,6 +669,11 @@ def create_calyx_mesh(
     rng = random.Random(seed)
     radius = max(width * 0.5, 0.035)
     length = max(radius * 2.10, min(length, radius * 3.10))
+    # Keep the five sepal sectors of the historical UV maps. Only an explicit
+    # morphological record requests a second, less prominent ridge per sector.
+    paired_ridges = ridge_pattern == "five_alternating_pairs"
+    if paired_ridges and ribs != 10:
+        raise ValueError("Paired calyx ridges require ten recorded ribs")
     ribs = 5
     openness = 0.0
     inflation = max(0.75, min(1.45, inflation))
@@ -731,6 +738,8 @@ def create_calyx_mesh(
                 + structural_rib_amplitude * rib_crest
                 - intercostal_valley_depth * intercostal_valley
             )
+            if paired_ridges:
+                ribbed += (intercostal_valley_depth + 0.55 * structural_rib_amplitude) * intercostal_valley
             sepal_coordinate = angle * ribs / math.tau
             sepal_left = int(math.floor(sepal_coordinate)) % ribs
             sepal_right = (sepal_left + 1) % ribs
@@ -823,6 +832,8 @@ def create_calyx_mesh(
     if calyx_material is not None:
         husk.data.materials.append(calyx_material)
     husk["uchuva_calyx_openness"] = openness
+    if paired_ridges:
+        husk["uchuva_ridge_pattern"] = ridge_pattern
     husk["uchuva_material_key"] = material_key
     husk["uchuva_calyx_profile"] = profile
     husk["uchuva_calyx_wrinkle"] = wrinkle
@@ -1718,6 +1729,8 @@ def create_cultivation_supports(
     contacts: list[dict[str, Any]] = []
     support_system = getattr(scene, "support_system", None)
     if support_system is not None and support_system.enabled:
+        # The field tree and its simulator reserve straight wire segments.
+        straight = support_system.id == "field" and support_system.provenance.get("frame") == "plant"
         for post in support_system.posts:
             post_object = _create_rectangular_stake(
                 name=f"uchuva_{post.id}",
@@ -1745,7 +1758,7 @@ def create_cultivation_supports(
                 end=Vector(line.end),
                 radius=max(float(line.radius), 0.004),
                 material=materials.get("trellis_wire", materials["stake_tie"]),
-                sag_factor=0.002,
+                sag_factor=0.0 if straight else 0.002,
                 points_count=5,
             )
             if line_object is not None:
@@ -1763,13 +1776,15 @@ def create_cultivation_supports(
                 name=f"uchuva_{tie.id}",
                 start=Vector(tie.start),
                 end=Vector(tie.end),
-                radius=0.006,
+                radius=0.008 if straight else 0.006,
                 material=materials["stake_tie"],
-                sag_factor=0.01,
+                sag_factor=0.0 if straight else 0.01,
                 points_count=5,
             )
             if tie_object is not None:
-                if support_system.mode == "overhead_strings":
+                if straight:
+                    tie_object["uchuva_require_declared_contact"] = True
+                if straight or support_system.mode == "overhead_strings":
                     contact = next((c for c in support_system.contacts if c.id == tie.id), None)
                     if contact:
                         tie_object["uchuva_support_attachment_node_id"] = contact.organ_id
@@ -2542,6 +2557,12 @@ def _mesh_intersection_classification(left: object, right: object) -> str:
 
     if role_left == role_right == "support":
         return "intentional_support"
+
+    if "stem" in {kind_left, kind_right} and (
+        left.get("uchuva_require_declared_contact") or right.get("uchuva_require_declared_contact")
+    ):
+        # A declared attachment was already handled above.
+        return "physical_collision"
 
     for (
         support_role,

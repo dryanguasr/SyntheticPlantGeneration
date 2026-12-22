@@ -31,6 +31,74 @@
   },
   "nodes": [
     {
+      "id": "module.field_architecture",
+      "type": "module",
+      "label": "Uchuva de campo y conducción por luz y tutorado",
+      "summary": "Genera un árbol nodal reproducible y el soporte en coordenadas de planta. Compara crecimiento libre, espaldera y V con respuestas de ingeniería al vigor y la luz. La validación de aproximaciones geométricas deja pendiente la malla.",
+      "paths": [
+        "src/uchuva_lsystem/field_architecture.py",
+        "scripts/generate_field_plant.py",
+        "tests/test_field_architecture.py",
+        "docs/guides/uchuva_de_campo.md"
+      ],
+      "evidence": [
+        {
+          "path": "src/uchuva_lsystem/field_architecture.py",
+          "locator": "def generate_field_plant"
+        },
+        {
+          "path": "scripts/generate_field_plant.py",
+          "locator": "def generate("
+        }
+      ]
+    },
+    {
+      "id": "entrypoint.field_capture",
+      "type": "entrypoint",
+      "label": "Refinamiento y captura experimental de campo en Blender",
+      "summary": "Permite ajustar hojas y pedicelos con verificación posterior. Produce RGB, máscara visible por capacho y auditoría de malla. Conserva madurez desconocida y revisión humana pendiente.",
+      "paths": [
+        "scripts/render_field_plant.py",
+        "scripts/refine_field_plant.py",
+        "src/uchuva_lsystem/blender_field_capture.py",
+        "src/uchuva_lsystem/blender_field_surface.py",
+        "tests/check_field_capture.py",
+        "tests/test_refine_field_plant.py"
+      ],
+      "evidence": [
+        {
+          "path": "src/uchuva_lsystem/blender_field_capture.py",
+          "locator": "def render_field"
+        },
+        {
+          "path": "scripts/refine_field_plant.py",
+          "locator": "def refine("
+        },
+        {
+          "path": "src/uchuva_lsystem/blender_field_surface.py",
+          "locator": "def apply_field_surfaces"
+        }
+      ]
+    },
+    {
+      "id": "module.static_plant",
+      "type": "module",
+      "label": "Uchuva estática para simulación",
+      "summary": "Interpreta el árbol en un modelo SDF de un enlace, con OBJ agrupados, identidad por órgano y tres niveles de contacto. No modela desprendimiento ni flexión.",
+      "paths": [
+        "src/uchuva_gazebo/static_plant.py",
+        "tests/test_static_plant.py",
+        "tests/gazebo_static_contact.py",
+        "tests/gazebo_static_rgb.py"
+      ],
+      "evidence": [
+        {
+          "path": "src/uchuva_gazebo/static_plant.py",
+          "locator": "def write_static_plant"
+        }
+      ]
+    },
+    {
       "id": "module.parametric_harvester",
       "type": "module",
       "label": "Robot paramétrico con procedencia CAD y observación física",
@@ -4219,6 +4287,72 @@
     }
   ],
   "edges": [
+    {
+      "source": "module.field_architecture",
+      "relation": "depends_on",
+      "target": "module.grammar",
+      "evidence": [
+        {
+          "path": "src/uchuva_lsystem/field_architecture.py",
+          "locator": "generate_morphology_tree"
+        }
+      ]
+    },
+    {
+      "source": "module.field_architecture",
+      "relation": "depends_on",
+      "target": "module.light_competition",
+      "evidence": [
+        {
+          "path": "src/uchuva_lsystem/field_architecture.py",
+          "locator": "StratifiedLightField"
+        }
+      ]
+    },
+    {
+      "source": "entrypoint.field_capture",
+      "relation": "depends_on",
+      "target": "module.field_architecture",
+      "evidence": [
+        {
+          "path": "src/uchuva_lsystem/blender_field_capture.py",
+          "locator": "from .field_architecture import"
+        }
+      ]
+    },
+    {
+      "source": "entrypoint.field_capture",
+      "relation": "depends_on",
+      "target": "module.blender_geometry",
+      "evidence": [
+        {
+          "path": "src/uchuva_lsystem/blender_field_capture.py",
+          "locator": "build_geometry_from_morphology"
+        }
+      ]
+    },
+    {
+      "source": "module.static_plant",
+      "relation": "depends_on",
+      "target": "module.field_architecture",
+      "evidence": [
+        {
+          "path": "src/uchuva_gazebo/static_plant.py",
+          "locator": "from uchuva_lsystem.field_architecture import"
+        }
+      ]
+    },
+    {
+      "source": "module.static_plant",
+      "relation": "depends_on",
+      "target": "module.gazebo_interface",
+      "evidence": [
+        {
+          "path": "src/uchuva_gazebo/static_plant.py",
+          "locator": "build_gazebo_export_plan"
+        }
+      ]
+    },
     {
       "source": "entrypoint.harvest_pilot",
       "relation": "depends_on",
