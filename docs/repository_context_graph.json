@@ -56,13 +56,20 @@
       "id": "entrypoint.field_capture",
       "type": "entrypoint",
       "label": "Refinamiento y captura experimental de campo en Blender",
-      "summary": "Permite ajustar hojas y pedicelos con verificación posterior. Produce RGB, máscara visible por capacho y auditoría de malla. Conserva madurez desconocida y revisión humana pendiente.",
+      "summary": "Permite ajustar hojas y pedicelos con verificación posterior. Produce RGB, máscara visible por capacho y auditoría de malla. Admite encuadres guiados por cajas y comparación local con fotos de entrenamiento. Conserva madurez desconocida y revisión humana pendiente.",
       "paths": [
         "scripts/render_field_plant.py",
         "scripts/refine_field_plant.py",
+        "scripts/compare_field_photos.py",
         "src/uchuva_lsystem/blender_field_capture.py",
         "src/uchuva_lsystem/blender_field_surface.py",
+        "src/uchuva_lsystem/blender_field_detail.py",
+        "src/uchuva_lsystem/blender_field_habitat.py",
+        "docs/guides/comparacion_fotografica_uchuva.md",
         "tests/check_field_capture.py",
+        "tests/test_compare_field_photos.py",
+        "tests/test_field_detail.py",
+        "tests/test_field_habitat.py",
         "tests/test_refine_field_plant.py"
       ],
       "evidence": [
@@ -77,6 +84,18 @@
         {
           "path": "src/uchuva_lsystem/blender_field_surface.py",
           "locator": "def apply_field_surfaces"
+        },
+        {
+          "path": "scripts/compare_field_photos.py",
+          "locator": "def build_gallery"
+        },
+        {
+          "path": "src/uchuva_lsystem/blender_field_detail.py",
+          "locator": "def blade_relief"
+        },
+        {
+          "path": "src/uchuva_lsystem/blender_field_habitat.py",
+          "locator": "def enrich_ground"
         }
       ]
     },

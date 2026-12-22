@@ -26,7 +26,7 @@ from .scene import CultivationScene, PlantInstance
 from .validation import validate_morphology_tree
 
 
-def _environment(seed, assets, light):
+def _environment(seed, assets, light, *, pasture=False):
     import bpy
     # The root and the simulator bed share z=0. Flatten only the surrounding
     # soil and weeds, before building any part of the plant.
@@ -60,6 +60,11 @@ def _environment(seed, assets, light):
     # Only the tessellation of the horizontal bed moves, never its z or the plant.
     cell = env["terrain_size"] / env["terrain_subdivisions"]
     terrain.location = (0.34 * cell, 0.17 * cell, 0)
+    habitat = None
+    if pasture:
+        from .blender_field_habitat import enrich_ground
+
+        habitat = enrich_ground(terrain, seed)
     profile = apply_lighting_profile(light, seed)
     # Convert actual solar angles to a direction *towards* the sun. The
     # source helper's Euler X convention otherwise swaps elevation and zenith.
@@ -71,16 +76,45 @@ def _environment(seed, assets, light):
     if not env["world"]["image"]:
         background.inputs["Color"].default_value = (0.83, 0.91, 1, 1)
     return terrain, dict(daylight=profile, environment_map=env["world"]["image"],
-                         grass_blades=env["grass_blade_count"], floor=floor)
+                         grass_blades=env["grass_blade_count"], floor=floor, groundcover=habitat)
 
 
-def _camera(objects, view, azimuth, width, height, target_id):
+def _frame_offset(points, frame_box, focal_ratio, aspect):
+    """Fit an unoccluded mesh to a normalized cx,cy,w,h box by camera translation.
+
+    Points are relative to the organ center in camera axes, +Z towards
+    the lens. Fit each opposing pair of frustum planes, then compromise
+    between the two distances without distorting or moving the organ.
+    """
+    cx, cy, w, h = frame_box
+    if not (0 < w <= 1 and 0 < h <= 1 and w / 2 <= cx <= 1 - w / 2 and h / 2 <= cy <= 1 - h / 2):
+        raise ValueError("La caja de referencia debe estar dentro del encuadre")
+
+    def planes(axis, center, span, focal):
+        lo = (center - span / 2) / focal
+        hi = (center + span / 2) / focal
+        upper = max(p[axis] + hi * p[2] for p in points)
+        lower = min(p[axis] + lo * p[2] for p in points)
+        return (upper - lower) / (hi - lo), (upper + lower) / 2, center / focal
+
+    dx, mid_x, slope_x = planes(0, cx - 0.5, w, focal_ratio)
+    dy, mid_y, slope_y = planes(1, 0.5 - cy, h, focal_ratio * aspect)
+    distance = math.sqrt(dx * dy)
+    if distance <= max(p[2] for p in points):
+        raise ValueError("La cámara atravesaría el capacho")
+    return mid_x - distance * slope_x, mid_y - distance * slope_y, distance
+
+
+def _camera(objects, view, azimuth, width, height, target_id, frame_box, elevation, fstop):
     import bpy
     from mathutils import Vector
 
     angle = math.radians(azimuth)
     # Keep the far edge of the finite bed above the wide plant frame.
-    direction = Vector((math.cos(angle), math.sin(angle), 0.43 if view == "plant" else 0.34)).normalized()
+    slope = 0.43 if view == "plant" else 0.34
+    if elevation is not None:
+        slope = math.tan(math.radians(elevation))
+    direction = Vector((math.cos(angle), math.sin(angle), slope)).normalized()
     rotation = direction.to_track_quat("Z", "Y")
     data = bpy.data.cameras.new("Field")
     camera = bpy.data.objects.new("Field", data)
@@ -136,9 +170,21 @@ def _camera(objects, view, azimuth, width, height, target_id):
         # 8 units/m, compensate the aperture to retain visible focus falloff.
         data.dof.aperture_fstop = 2.6 if view == "detail" else 1.4
         data.dof.aperture_blades = 7
-    camera.location = center + direction * distance
+    if fstop is not None:
+        data.dof.aperture_fstop = fstop
+    if frame_box:
+        subject = next(obj for obj in candidates if obj["uchuva_reproductive_id"] == picked)
+        transform = rotation.inverted().to_matrix() @ subject.matrix_world.to_3x3()
+        points = [transform @ v.co for v in subject.data.vertices]
+        offset = _frame_offset(points, frame_box, data.lens / data.sensor_width, width / height)
+        distance = offset[2]
+        camera.location = center + rotation @ Vector(offset)
+        data.dof.focus_distance = distance
+    else:
+        camera.location = center + direction * distance
     bpy.context.view_layer.update()
     return camera, dict(view=view, azimuth_deg=azimuth, target_reproductive_id=picked,
+                        elevation_deg=math.degrees(math.atan(slope)), reference_box_cxcywh=frame_box,
                         focus_distance_bu=distance, **camera_metadata(camera, width, height))
 
 
@@ -187,7 +233,13 @@ def _write(path, data):
         json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
 
 
-def _expose(scene, path):
+def _exposure_correction(median, maximum_ev):
+    # 115/255 is the median of nine development examples. Local AgX response
+    # is approximate, bounded to preserve illumination differences.
+    return max(-1.5, min(maximum_ev, 2.3 * math.log2((115 / 255) / max(0.02, median))))
+
+
+def _expose(scene, path, *, maximum_ev):
     """Meter the rendered frame, without consulting labels or moving the camera."""
     import bpy
     image = bpy.data.images.load(str(path), check_existing=False)
@@ -203,17 +255,15 @@ def _expose(scene, path):
                                    0.114 * pixels[i + 2] for i in offsets)
     finally:
         bpy.data.images.remove(image)
-    # 115/255 is the median of nine development examples. Local AgX response
-    # is approximate, bounded to preserve illumination differences.
-    delta = max(-1.5, min(2.25, 2.3 * math.log2((115 / 255) / max(0.02, median))))
+    delta = _exposure_correction(median, maximum_ev)
     scene.view_settings.exposure += delta
     bpy.data.images["Render Result"].save_render(str(path), scene=scene)
-    return dict(initial_median_srgb=median, correction_ev=delta,
+    return dict(initial_median_srgb=median, correction_ev=delta, maximum_ev=maximum_ev,
                 final_ev=scene.view_settings.exposure, status="engineering_heuristic")
 
 
 def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth, target_id,
-                 width, samples, device, surface):
+                 width, samples, device, surface, frame_box=None, elevation=None, fstop=None):
     import bpy
 
     if not bpy.app.background:
@@ -224,6 +274,12 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
         raise ValueError("Ancho 128–2048, muestras 1–512 y azimut finito requeridos")
     if target_id and view == "plant":
         raise ValueError("Elige detail o branch para indicar una unidad")
+    if frame_box is not None and not target_id:
+        raise ValueError("Indica --target-id para repetir un encuadre")
+    if elevation is not None and not -80 <= elevation <= 80:
+        raise ValueError("La elevación debe estar entre −80 y 80 grados")
+    if fstop is not None and not 0.1 <= fstop <= 128:
+        raise ValueError("Se requiere una apertura entre 0,1 y 128")
     plant = Plant.from_dict(json.loads(plant_path.read_text(encoding="utf-8")))
     recipe = plant.metadata.get("field_architecture", {})
     if recipe.get("version") != VERSION or recipe["scene_units_per_cm"] != CM_TO_BLENDER_UNIT:
@@ -239,33 +295,46 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
     scene = bpy.context.scene
     height = round(0.75 * width)
     _settings(scene, plant.seed, width, height, samples, device)
-    terrain, environment = _environment(plant.seed, assets, light)
+    detailed = surface == "field_v2"
+    terrain, environment = _environment(plant.seed, assets, light, pasture=detailed)
     materials = create_project_materials(plant.seed)
     layout = CultivationScene("field", VERSION, plant.seed, [PlantInstance(PLANT_ID, plant.seed)],
                               support_system=field_support(plant))
     build_geometry_from_morphology(plant, materials, instance_id=PLANT_ID,
                                    add_ground=False, defer_scene_update=True)
     objects = [o for o in scene.objects if o.get("uchuva_plant_id") == PLANT_ID]
-    if surface == "field":
-        apply_field_surfaces(materials)
-        shape_field_flowers(objects, materials["flower"])
+    if detailed:
+        from .blender_field_surface import prepare_field_detail
+
+        environment["organ_surfaces"] = prepare_field_detail(plant, objects, materials)
+    if surface in {"field", "field_v2"}:
+        apply_field_surfaces(materials, detailed=detailed)
+        shape_field_flowers(objects, materials["flower"], detailed=detailed)
     support = create_cultivation_supports(layout, materials)
     bpy.context.view_layer.update()
     centers = {o["uchuva_reproductive_id"]: [v * common["metres_per_scene_unit"]
                                            for v in o.matrix_world.translation]
                for o in objects if o.get("uchuva_semantic_class") == "calyx"}
     audit = _audit(plant, layout, terrain, objects)
+    if detailed:
+        from .blender_field_detail import add_pubescence
+
+        environment["pubescence"] = add_pubescence(objects, plant.seed)
+        audit["limitations"] += ". Optical fibres excluded from structural audit."
+        bpy.context.view_layer.update()
     _write(output / "mesh_audit.json", {**common, **audit})
     if (audit["orientation"]["status"] != "valid"
             or audit["orientation"]["checked_count"] != len(centers)):
         raise ValueError("Revisar orientación y uniones de los capachos")
     if view == "plant":
         objects.extend(o for o in scene.objects if o.get("uchuva_plant_role") == "support")
-    camera, pose = _camera(objects, view, azimuth, width, height, target_id)
+    camera, pose = _camera(objects, view, azimuth, width, height, target_id, frame_box, elevation, fstop)
     geometry = binary_geometry_digest(scene)
     scene.render.filepath = str((output / "rgb.png").resolve())
     bpy.ops.render.render(write_still=True)
-    environment["metering"] = _expose(scene, Path(scene.render.filepath))
+    # The denser understory and graded leaf albedo darken the development
+    # frames. Keep the old ceiling for the paired control.
+    environment["metering"] = _expose(scene, Path(scene.render.filepath), maximum_ev=3.0 if detailed else 2.25)
     camera.data.dof.use_dof = False
     with CaptureSession(scene, {}, {}, 0, camera) as session:
         mask = session.mask(camera, output, width=width, height=height)
