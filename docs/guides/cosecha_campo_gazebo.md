@@ -176,7 +176,7 @@ del directorio de salida.
 
 ## Reproducir el ciclo en 3D
 
-El tramo de cosecha del Reel corresponde a `v17_01`. Se eligió por la
+El tramo de cosecha del montaje de 31,2 s corresponde a `v17_01`. Se eligió por la
 visibilidad de la pinza entre las hojas. La secuencia de siete planos
 usa las poses observadas, con interpolación de posición y rotación.
 El suelo de cuadrícula, las sombras y las cámaras pertenecen al
@@ -201,8 +201,49 @@ g++ -std=c++17 -O2 scripts/harvest_pose_replay.cc -o "$salida/replay" \
     -c:v libx264 -pix_fmt yuv420p -crf 17 -movflags +faststart "$salida/v17_01.mp4"
 ```
 
-El clip tiene 432 fotogramas en 14,4 s. El Reel completo dura 31,2 s.
+El clip de ese ejemplo tiene 432 fotogramas en 14,4 s.
 También incluye fotos de entrenamiento, las vistas de Blender y una
 visualización de los píxeles de capachos de la vista frontal. El archivo
 final, la pista instrumental original y las fotografías se conservan
 localmente fuera del repositorio.
+
+## Uchuva · Del campo a la pinza
+
+La edición de 90 s (1080 × 1920, 30 fps) compara cinco fotos de
+entrenamiento con la arquitectura por estratos y la superficie
+`field_v3`. Se usa el mismo recorte relativo en los dos lados de cada
+comparación. El encuadre aproxima la referencia sin registrar las plantas
+píxel a píxel. Las tomas de campo proceden de la recolección de septiembre.
+
+| Tiempo del Reel | Qué observar |
+| --- | --- |
+| 00:00–00:10 | Detalle en campo y anticipo de la pinza virtual. |
+| 00:10–00:20 | Contorno del capacho y pliegues de la hoja en las fotos 0163 y 0221. |
+| 00:20–00:40 | Espaldera plana, vista de hilera y frontal en V. |
+| 00:40–00:50 | Máscara frontal y cambio de cámara sobre el mismo capacho. |
+| 00:50–01:20 | Diez planos interpolados del ciclo de `v17_01`. |
+| 01:20–01:30 | Suma de los tres ensayos alineados, control `v17_miss` y cierre. |
+
+En la frontal de 1280 × 720 hay 54 capachos con al menos un píxel de
+máscara entre los 75 de la planta. La instancia 7 de `capture.json`, objetivo
+de `v17_01`, ocupa un solo píxel en (683, 546) desde la esquina superior
+izquierda. La marca se amplía para que se distinga en pantalla. El robot
+recibió la posición del árbol antes de ejecutar la trayectoria. La máscara
+es una anotación de Blender y la madurez queda como desconocida.
+
+Para recrear los dos acercamientos con el árbol en V de la primera sección,
+usar los recursos locales de [la guía de comparación](comparacion_fotografica_uchuva.md).
+En PowerShell, con `$campo` definido como arriba, se pueden generar en
+directorios nuevos.
+
+```powershell
+$detalle = @('--plant', "$campo/v_aj/morphology_tree_seed_17.json", '--surface', 'field_v3',
+    '--assets', 'outputs/assets_cache/polyhaven', '--device', 'OPTIX', '--view', 'detail',
+    '--width', '1664', '--height', '1248', '--samples', '40', '--light', 'overcast_soft')
+blender --background --factory-startup --python-exit-code 1 --python scripts/render_field_plant.py -- @detalle --output "$campo/cine90/verde" --target-id axis_0_0_branch_0_branch_1_node_5_reproductive_unit --azimuth -30 --elevation 4 --fstop 3.5 --frame-box .559796 .520396 .303152 .422744
+blender --background --factory-startup --python-exit-code 1 --python scripts/render_field_plant.py -- @detalle --output "$campo/cine90/hoja" --target-id axis_0_0_branch_2_branch_3_node_7_reproductive_unit --azimuth -150 --elevation 25 --fstop 5.6 --frame-box .541718 .324475 .285538 .374536
+```
+
+El montaje reutiliza los registros de los ensayos de esta guía. El tiempo
+en pantalla, la música y los efectos son decisiones de edición. Los planos
+de la pinza conservan las limitaciones del contacto simulado indicadas arriba.
