@@ -6,6 +6,11 @@ La arquitectura sigue siendo **árbol morfológico → validación → intérpre
 consumidor Gazebo, conservando IDs, posturas nodales, metadatos y procedencia.
 El prototipo geométrico legado no define la arquitectura.
 
+La [guía de uchuva de campo](uchuva_de_campo.md) describe una vía experimental
+complementaria para estudiar tutorados, capturar una planta con Cycles y
+probar contactos rígidos con el mismo árbol en Gazebo. Sus resultados siguen
+pendientes de admisión y revisión humana.
+
 ## Versiones y responsabilidades
 
 - `trained_trellis_nodal_repulsion_v8`: arquitectura nodal, copa ramificada,

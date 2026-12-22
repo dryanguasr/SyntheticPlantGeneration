@@ -1,0 +1,27 @@
+{
+  "script_version": "offscreen_replay/1",
+  "seed": 17,
+  "parameter_preset": "field_architecture_v1",
+  "width": 1080,
+  "height": 1920,
+  "samples": 4,
+  "resolution": 2048,
+  "textures": "assets/textures/current",
+  "focus": "-.12 -.45 .48",
+  "world": "outputs/field_harvest_1222/robot/v17_01/world.sdf",
+  "poses": "outputs/field_harvest_1222/robot/v17_01/poses.json",
+  "preview_only": false,
+  "sun": "-.68 -1.1 1.45",
+  "trial": "v17_01",
+  "fps": 30,
+  "source": "native_joint_fk_and_nearest_fruit",
+  "shots": [
+    {"from":1.15,"to":4.5,"frames":72,"start":[0.057,-0.55,0.56,-120,29,2.88,68],"end":[-0.026,-0.48,0.6,-108,33,2.59,64]},
+    {"from":4.5,"to":7.3,"frames":48,"start":[-0.18,-0.35,0.61,-148,17,1.53,55],"end":[-0.19,-0.36,0.6,-142,19,1.15,52]},
+    {"from":7.3,"to":12.5,"frames":90,"start":[-0.212,-0.306,0.572,-17,-1,0.207,46],"end":[-0.211,-0.316,0.573,-32,-10,0.19,46]},
+    {"from":12.5,"to":15.4,"frames":48,"start":[-0.211,-0.37,0.592,-153,17,0.81,46],"end":[-0.429,-0.467,0.728,-161,22,0.65,44]},
+    {"from":15.4,"to":24.56,"frames":66,"start":[-0.361,-0.52,0.647,-151,21,1.16,55],"end":[-0.254,-0.598,0.62,-161,24,1.13,51]},
+    {"from":24.56,"to":25.76,"frames":66,"start":[-0.24,-0.628,0.596,-176,36,0.776,50],"end":[-0.24,-0.628,0.536,-181,43,0.741,50]},
+    {"from":25.76,"to":34.12,"frames":42,"start":[-0.126,-0.465,0.587,-134,33,2.42,62],"end":[-0.06,-0.48,0.6,-123,29,2.65,65]}
+  ]
+}

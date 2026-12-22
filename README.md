@@ -152,6 +152,11 @@ python scripts/validate_repository_context_graph.py
 El primer comando escribe `outputs/specs/morphology_tree_seed_1.json` y
 `validation_report_seed_1.json`.
 
+Para comparar crecimiento libre, espaldera y V, consulta la
+[guía experimental de uchuva de campo](docs/guides/uchuva_de_campo.md).
+Incluye una captura RGB con máscara por capacho y un modelo estático
+de Gazebo a partir del mismo árbol.
+
 <details>
 <summary><b>Suite de pruebas completa</b> (visión y entrenamiento)</summary>
 
