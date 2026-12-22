@@ -3,6 +3,7 @@
 import argparse
 from copy import deepcopy
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -20,10 +21,56 @@ from uchuva_lsystem.blender_scene import cleanup_scene, create_project_materials
 from uchuva_lsystem.collisions import audit_proxy_contacts
 from uchuva_lsystem.field_architecture import PLANT_ID, VERSION, field_support
 from uchuva_lsystem.morphology import Plant
-from uchuva_lsystem.nodal_repulsion import KEY, axes
+from uchuva_lsystem.nodal_repulsion import KEY, axes, dot, joint_angles, joint_candidates, joint_direction, unit
+from uchuva_lsystem.organ_frames import branch_direction_3d
 from uchuva_lsystem.reproductive_space import digest as _digest
 from uchuva_lsystem.scene import CultivationScene, PlantInstance
 from uchuva_lsystem.validation import validate_morphology_tree
+
+
+def _candidate_policy(step):
+    """Optional pedicel search along and inside the original excursion cone.
+
+    At the excursion limit, changing either world angle alone may leave the
+    permitted cone. Sweep in the tangent plane around the input direction
+    instead. Keep the original leaf search and all collision tests.
+    """
+    if step is None:
+        return None
+    if not math.isfinite(step) or not 0 < step < 15:
+        raise ValueError("El paso del pedicelo debe estar entre 0 y 15 grados, sin incluirlos")
+
+    def candidates(before, input_direction, *, kind, limit, excursion_limit_deg=None):
+        if kind != "reproductive":
+            return joint_candidates(before, input_direction, kind=kind, limit=limit,
+                                    excursion_limit_deg=excursion_limit_deg)
+        bound = 75 if excursion_limit_deg is None else excursion_limit_deg
+        axis = unit(input_direction)
+        present = joint_direction(*before)
+        a = branch_direction_3d(axis, 0, 90)
+        b = branch_direction_3d(axis, 90, 90)
+        yaw = math.degrees(math.atan2(dot(b, present), dot(a, present)))
+        arc = math.degrees(math.acos(max(-1, min(1, dot(axis, present)))))
+        # The tiny inward bias keeps rounded boundary candidates admissible.
+        arc = min(bound - 1e-7, arc)
+        proposals = []
+        for i in range(-30, 31):
+            tilt = arc + i * step
+            if not 0 < tilt < bound:
+                continue
+            for j in range(-30, 31):
+                if (i == 0 and j == 0) or not -180 <= j * step < 180:
+                    continue
+                direction = branch_direction_3d(axis, yaw + j * step, tilt)
+                pose = joint_angles(direction)
+                # Same elevation bound as joint_candidates and same upper
+                # component as field_architecture._pedicel_candidates.
+                if abs(pose[1]) > 85 or direction[2] > 0.4:
+                    continue
+                proposals.append((i * i + j * j, pose))
+        return [pose for _, pose in sorted(proposals)[:limit]]
+
+    return candidates
 
 
 def _fixed_geometry(plant):
@@ -80,7 +127,7 @@ def _pairs(audit, key):
     return {tuple(sorted((p["object_a"], p["object_b"]))) for p in audit["mesh"][key]}
 
 
-def _strict_improvement(before, after, *, clearance=False):
+def _strict_improvement(before, after, *, clearance=False, require_valid=False):
     """A lower count cannot compensate for new hard pairs or missing meshes."""
     old = _pairs(before, "physical_collisions")
     new = _pairs(after, "physical_collisions")
@@ -89,6 +136,7 @@ def _strict_improvement(before, after, *, clearance=False):
         improved = _pairs(after, "clearance_violations") < _pairs(before, "clearance_violations")
     return (
         improved
+        and (not require_valid or after["mesh"]["status"] == "valid")
         and before["mesh"]["audited_object_count"] == after["mesh"]["audited_object_count"]
         and after["mesh"]["clearance_violation_count"] <= before["mesh"]["clearance_violation_count"]
         and after["orientation"]["status"] == "valid" and after["ground"]["status"] == "valid"
@@ -100,7 +148,8 @@ def _write(path, value):
         json.dump(value, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def refine(plant_path: Path, output: Path, *, trials=96, lod=None, clearance=False):
+def refine(plant_path: Path, output: Path, *, trials=96, lod=None, clearance=False,
+           fine_pedicel_step=None):
     import bpy
 
     if not bpy.app.background:
@@ -111,6 +160,9 @@ def refine(plant_path: Path, output: Path, *, trials=96, lod=None, clearance=Fal
         raise ValueError("LOD debe ser 0, 1 o 2")
     if not 1 <= trials <= 160:
         raise ValueError("Se requieren entre 1 y 160 intentos por órgano y pasada")
+    policy = _candidate_policy(fine_pedicel_step)
+    if policy is not None and not clearance:
+        raise ValueError("--fine-pedicel-step requiere --clearance")
     plant = Plant.from_dict(json.loads(plant_path.read_text(encoding="utf-8")))
     recipe = plant.metadata.get("field_architecture", {})
     if (recipe.get("version") != VERSION or recipe.get("scene_units_per_cm") != CM_TO_BLENDER_UNIT
@@ -123,7 +175,11 @@ def refine(plant_path: Path, output: Path, *, trials=96, lod=None, clearance=Fal
         plant, materials, instance_id=PLANT_ID, max_passes=2, max_trials_per_organ=trials,
         max_seconds=75, growth_joint_policy=True, repair_clearance=clearance,
         ground_clearance_m=0.001, terrain_object=ground, organ_kinds=("leaf", "reproductive"),
+        joint_candidate_fn=policy,
     )
+    if policy is not None:
+        result["field_cone_step_deg"] = (int(fine_pedicel_step) if float(fine_pedicel_step).is_integer()
+                                         else fine_pedicel_step)
     # Keep wall time out of the botanical artifact.
     elapsed = result.pop("elapsed_seconds")
     plant.script_version += "+field-pose/1"
@@ -141,7 +197,8 @@ def refine(plant_path: Path, output: Path, *, trials=96, lod=None, clearance=Fal
     recipe["mesh_validation"] = after["mesh"]["status"]
     report = validate_morphology_tree(plant)
     accepted = (
-        not report["errors"] and _strict_improvement(before, after, clearance=clearance)
+        not report["errors"]
+        and _strict_improvement(before, after, clearance=clearance, require_valid=policy is not None)
         and result["status"] == "search_finished_requires_full_audit"
     )
     report.update(
@@ -173,6 +230,8 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--trials", type=int, default=96, help="Intentos individuales por órgano y pasada")
     parser.add_argument("--clearance", action="store_true", help="Corregir también separaciones insuficientes")
+    parser.add_argument("--fine-pedicel-step", type=float, metavar="GRADOS",
+                        help="Con --clearance, explorar el cono del pedicelo y exportar solo mallas válidas")
     parser.add_argument("--lod", type=int, choices=(0, 1, 2), help="Exportar también SDF estático")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     refine(**vars(args))

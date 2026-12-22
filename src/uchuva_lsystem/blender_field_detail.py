@@ -8,7 +8,7 @@ import math
 import random
 
 
-def _blade_channels(u, v):
+def _blade_channels(u, v, *, folded=False):
     """Creases rising from the midrib, fine tributaries and interveinal domes."""
     x = abs(u - 0.5)
     # Stagger the two sides and progressively narrow the spacing at the tip.
@@ -17,6 +17,11 @@ def _blade_channels(u, v):
     t += 0.049 * math.sin(24 * x + 13 * v) + 0.013 * math.sin(97 * u - 25 * v)
     side = t % 1
     fork = 13.8 * x - 0.6 * side + 0.36 * math.sin(19 * v + 5 * u) + 0.09 * math.sin(62 * u)
+    if folded:
+        # Offset successive groups of fine veins and let their ridges die
+        # out between branches instead of drawing parallel lines throughout.
+        fork += .16 * math.sin(42 * v + 13 * u) + .06 * math.sin(83 * u - 88 * v)
+        fork += .38 * math.floor(t) + .32 * math.sin(29 * u + 9 * v) * side
     # Fade out towards the margins. Offsets wander in the leaf's UV frame.
     fade = min(1, max(0, (0.49 - x) * 6.5), max(0, (1 - v) * 5))
     crease = min(side, 1 - side)
@@ -24,17 +29,22 @@ def _blade_channels(u, v):
     tertiary = math.exp(-((math.sin(math.pi * fork) / 0.16) ** 2))
     centerline = math.exp(-((x / (0.002 + 0.005 * (1 - v))) ** 2))
     dome = math.sin(math.pi * side) ** 0.55 * (0.65 + 0.35 * abs(math.sin(math.pi * fork)) ** 0.54)
+    if folded:
+        persistence = .50 + .25 * math.sin(23 * u + 16 * v) + .25 * math.sin(73 * u - 39 * v)
+        tertiary *= persistence
+        dome = .5 * dome + .5 * math.sin(math.pi * side) ** .56
+        ridge **= 1.35
     strength = min(1, centerline + fade * (0.62 * ridge + 0.115 * tertiary))
     height = (dome * fade + 0.38 * centerline) * 0.70
     shade = 1 - (0.56 * (1 - dome) + 0.18 * tertiary) * fade
     return height, strength, shade, 1.0
 
 
-def blade_relief(tree, uv, resolution=384):
+def blade_relief(tree, uv, resolution=384, *, folded=False):
     """One generated linear texture shared by all blades, kept in memory."""
     import bpy
 
-    name = f"Field_veins_v2_{resolution}"
+    name = f"Field_veins_v{3 if folded else 2}_{resolution}"
     image = bpy.data.images.get(name)
     if image is None:
         image = bpy.data.images.new(name, resolution, resolution, float_buffer=True)
@@ -42,7 +52,7 @@ def blade_relief(tree, uv, resolution=384):
         pixels = array("f")
         for y in range(resolution):
             for x in range(resolution):
-                pixels.extend(_blade_channels((x + 0.5) / resolution, (y + 0.5) / resolution))
+                pixels.extend(_blade_channels((x + 0.5) / resolution, (y + 0.5) / resolution, folded=folded))
         image.pixels.foreach_set(pixels)
         image.update()
     lookup = tree.nodes.new("ShaderNodeTexImage")

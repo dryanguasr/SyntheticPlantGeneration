@@ -266,12 +266,39 @@ class _MeshIndex:
         return [self.entries[k] for k in sorted(keys - excluded)]
 
 
+def _joint_proposals(provider, before, input_direction, *, kind, limit, excursion_limit_deg=None):
+    """Keep custom angle proposals within the existing search budget and cone."""
+    from .nodal_repulsion import dot, joint_candidates, joint_direction, unit
+
+    if provider is None:
+        return joint_candidates(before, input_direction, kind=kind, limit=limit,
+                                excursion_limit_deg=excursion_limit_deg)
+    poses = provider(before, input_direction, kind=kind, limit=limit,
+                     excursion_limit_deg=excursion_limit_deg)
+    bound = excursion_limit_deg if excursion_limit_deg is not None else (120 if kind == "leaf" else 75)
+    axis = unit(input_direction)
+    if len(poses) > limit:
+        raise ValueError("Joint candidate budget exceeded")
+    for yaw, pitch in poses:
+        if (not 0 <= yaw < 360 or not -85 <= pitch <= 85
+                or dot(axis, joint_direction(yaw, pitch)) < math.cos(math.radians(bound))):
+            raise ValueError("Joint candidate outside the permitted cone")
+    return poses
+
+
 def repair_size_preserving_poses(plant, materials, *, instance_id="plant", world_from_local=None,
                                 max_passes=2, max_trials_per_organ=56, max_seconds=600,
                                 checkpoint=None, ground_clearance_m=None, terrain_object=None,
                                 fine_angular_step_deg=None, dense_reproductive_step_deg=None, clearance_tiebreak=False,
-                                repair_clearance=True, organ_kinds=("reproductive","leaf"), growth_joint_policy=False):
-    """Run exact trials in an isolated depsgraph and clean it even on failure."""
+                                repair_clearance=True, organ_kinds=("reproductive","leaf"), growth_joint_policy=False,
+                                joint_candidate_fn=None):
+    """Run exact trials in an isolated depsgraph and clean it even on failure.
+
+    A growth policy may propose bounded angles via the joint_candidates API.
+    Scoring, reconstruction, clearance and anatomy checks stay on this path.
+    """
+    if joint_candidate_fn is not None and (not growth_joint_policy or not callable(joint_candidate_fn)):
+        raise ValueError("A joint candidate function requires the growth joint policy")
     import bpy
     from .blender_pose_repair import _remove_pose_objects
     if not growth_joint_policy:
@@ -286,7 +313,7 @@ def repair_size_preserving_poses(plant, materials, *, instance_id="plant", world
             terrain_object=terrain_object,fine_angular_step_deg=fine_angular_step_deg,
             dense_reproductive_step_deg=dense_reproductive_step_deg,clearance_tiebreak=clearance_tiebreak,
             repair_clearance=repair_clearance,organ_kinds=organ_kinds,_trial_scene=scratch,
-            growth_joint_policy=growth_joint_policy)
+            growth_joint_policy=growth_joint_policy,joint_candidate_fn=joint_candidate_fn)
     finally:
         _remove_pose_objects(list(scratch.objects))
         bpy.data.scenes.remove(scratch)
@@ -297,7 +324,7 @@ def _repair_size_preserving_poses(plant, materials, *, instance_id="plant", worl
                                  checkpoint=None, ground_clearance_m=None, terrain_object=None,
                                  fine_angular_step_deg=None, dense_reproductive_step_deg=None, clearance_tiebreak=False,
                                  repair_clearance=True, organ_kinds=("reproductive","leaf"), _trial_scene=None,
-                                 growth_joint_policy=False):
+                                 growth_joint_policy=False, joint_candidate_fn=None):
     """Update nodal angles and their scene geometry without changing anatomy.
 
     Reproductive trials transform evaluated local polygons separately for each
@@ -331,7 +358,7 @@ def _repair_size_preserving_poses(plant, materials, *, instance_id="plant", worl
     started = awake_seconds()
     transform = Matrix.Identity(4) if world_from_local is None else Matrix(world_from_local)
     frames = _rendered_node_frames(plant)
-    from .nodal_repulsion import KEY, protected_anatomy, joint_angles, joint_direction, joint_candidates, cooperative_joint_candidates
+    from .nodal_repulsion import KEY, protected_anatomy, joint_angles, joint_direction, cooperative_joint_candidates
     invariant_function = protected_anatomy if growth_joint_policy else pose_invariant_manifest
     invariant = invariant_function(plant)
     index = _MeshIndex()
@@ -577,7 +604,7 @@ def _repair_size_preserving_poses(plant, materials, *, instance_id="plant", worl
                             remaining = max_trials_per_organ-organ_trials
                             if remaining <= 0:
                                 break
-                            candidates = (joint_candidates(before,target.provenance[KEY]['input_direction'],kind=kind,limit=remaining,
+                            candidates = (_joint_proposals(joint_candidate_fn,before,target.provenance[KEY]['input_direction'],kind=kind,limit=remaining,
                                 excursion_limit_deg=target.provenance[KEY].get('excursion_limit_deg'))
                                 if growth_joint_policy else angular_candidates(*before,kind=kind,limit=coarse_limit) if phase == "coarse"
                                 else dense_reproductive_candidates(step)[:remaining] if phase == "dense"

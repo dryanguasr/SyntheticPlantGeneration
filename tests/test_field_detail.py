@@ -10,6 +10,7 @@ class FieldDetailTests(unittest.TestCase):
     def test_exposure_handles_dark_beds_without_affecting_bright_frames(self):
         self.assertEqual(_exposure_correction(0.1, 2.25), 2.25)
         self.assertEqual(_exposure_correction(0.1, 3.0), 3)
+        self.assertEqual(_exposure_correction(0.1, 1.8), 1.8)
         self.assertEqual(_exposure_correction(115 / 255, 3.0), 0)
         self.assertEqual(_exposure_correction(1, 3.0), -1.5)
 

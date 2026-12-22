@@ -1,4 +1,4 @@
-"""Galería local para revisar fotos de entrenamiento junto a capturas de Blender."""
+"""Galería local de fotografías y capturas de Blender, en parejas o trípticos."""
 
 import argparse
 import base64
@@ -56,46 +56,77 @@ def real_box(path, row):
     return checked_box(cx - w / 2, cy - h / 2, w, h)
 
 
-def panel(image, box, label, caption, variant=""):
+def panel(image, box, label, caption, frame_ratio, variant="", *, zoom_box=None):
     data, width, height = image
-    x, y, w, h = box
-    # Fit the entire photograph in a 4:3 viewport, including portrait photos.
-    fit = min(100, 75 * width / height)
+    cx = cy = 0.5
+    marker = ""
+    footer = f"{width} × {height} px en el original"
+    if box is not None:
+        x, y, w, h = box
+        cx, cy = x + w / 2, y + h / 2
+        marker = f'<i style="left:{x:.6%};top:{y:.6%};width:{w:.6%};height:{h:.6%}"></i>'
+        percentage = format(100 * w, ".1f").replace(".", ",")
+        footer += f" · El capacho ocupa {percentage} % del ancho"
+    if zoom_box is not None:
+        # A changed silhouette must not pan the new render when zooming.
+        x, y, w, h = zoom_box
+        cx, cy = x + w / 2, y + h / 2
+    # Fit the entire image, including tiny ratio differences after rounding.
+    fit = min(100, 100 * width / height / frame_ratio)
     return f"""
     <figure class="{variant}">
       <figcaption><b>{label}</b><span>{escape(caption)}</span></figcaption>
       <div class="frame"><div class="picture" style="width:{fit:.6f}%"
-           data-x="{x + w / 2}" data-y="{y + h / 2}">
+           data-x="{cx}" data-y="{cy}">
         <img alt="{label}" src="data:image/jpeg;base64,{data}">
-        <i style="left:{x:.6%};top:{y:.6%};width:{w:.6%};height:{h:.6%}"></i>
+        {marker}
       </div></div>
-      <footer>{width} × {height} px en el original · El capacho ocupa {format(100*w, '.1f').replace('.', ',')} % del ancho</footer>
+      <footer>{footer}</footer>
     </figure>"""
 
 
-def rendered(folder, previous=False):
+def rendered(folder, reference, frame_ratio, *, previous=False, triptych=False):
     info = json.loads(local(folder, "capture.json").read_text(encoding="utf-8-sig"))
     camera = info["camera"]
-    target = camera["target_reproductive_id"]
-    matches = [i for i in info["instances"].values() if i["unit_id"] == target]
-    if not target or len(matches) != 1 or matches[0]["visible_pixels"] <= 0:
-        raise ValueError("La cámara debe señalar un único capacho visible en instances")
     if info["rgb"] != "rgb.png":
         raise ValueError("Se esperaba rgb.png")
     width, height = camera["width"], camera["height"]
+    target = camera.get("target_reproductive_id")
+    framing = camera.get("reference_box_cxcywh")
+    box = None
+    if reference is None:
+        if camera.get("view") != "plant" or target is not None or framing is not None:
+            raise ValueError("La vista de planta completa requiere una cámara sin objetivo ni caja")
+    else:
+        if framing is not None:
+            x, y, w, h = reference
+            expected = (x + w / 2, y + h / 2, w, h)
+            if len(framing) != 4 or any(not math.isclose(a, b, abs_tol=1e-6)
+                                       for a, b in zip(framing, expected)):
+                raise ValueError("La caja de referencia no coincide con la anotación real")
+        matches = [i for i in info["instances"].values() if i["unit_id"] == target]
+        if camera.get("view") == "plant" or not target or len(matches) != 1 or matches[0]["visible_pixels"] <= 0:
+            raise ValueError("La cámara debe señalar un único capacho visible en instances")
+        # Each render has its own silhouette, even with exactly the same camera.
+        x, y, w, h = matches[0]["bbox_xywh"]
+        box = checked_box(x / width, y / height, w / width, h / height)
     image = preview(local(folder, "rgb.png"), size=(width, height))
-    x, y, w, h = matches[0]["bbox_xywh"]
-    box = checked_box(x / width, y / height, w / width, h / height)
-    version = "Versión anterior" if previous else "Versión actual"
-    caption = f"{version} · Semilla {info['seed']}"
-    return panel(image, box, "BLENDER", caption, "old" if previous else "new"), info
+    version = "anterior" if previous else "actual"
+    label = f"BLENDER · {version.upper()}" if triptych else "BLENDER"
+    caption = f"Semilla {info['seed']}"
+    if not triptych:
+        caption = f"Versión {version} · {caption}"
+    return panel(image, box, label, caption, frame_ratio, "old" if previous else "new",
+                 zoom_box=reference if triptych else None), info
 
 
 def same_camera(a, b):
-    for key in ("width", "height", "target_reproductive_id", "depth_of_field",
+    for key in ("view", "width", "height", "target_reproductive_id", "depth_of_field",
                 "lens_mm", "sensor_width_mm", "clip_start", "clip_end"):
         if a.get(key) != b.get(key):
             return False
+    if not math.isclose(a.get("focus_distance_bu", 0), b.get("focus_distance_bu", 0), abs_tol=1e-6):
+        return False
     for key, n in (("intrinsic_matrix", 3), ("matrix_world", 4)):
         for matrix in (a[key], b[key]):
             if len(matrix) != n or any(len(row) != n for row in matrix):
@@ -106,35 +137,49 @@ def same_camera(a, b):
     return True
 
 
-def article(root, case, index):
-    photo = local(root, case["photo"], train=True)
-    labels = local(root, case["labels"], train=True)
-    if (photo.stem != labels.stem or photo.suffix.lower() not in {".jpg", ".jpeg"}
-            or labels.suffix.lower() != ".txt"):
-        raise ValueError("La foto JPG y el TXT de train deben compartir nombre")
-    row = case["row"]
-    box = real_box(labels, row)
-    real = panel(preview(photo), box, "FOTO REAL", f"{photo.name} · Anotación {row + 1}")
-    render, capture = rendered(local(root, case["render"]))
-    camera = capture["camera"]
-    if camera.get("reference_box_cxcywh"):
-        x, y, w, h = box
-        if any(not math.isclose(a, b, abs_tol=1e-6) for a, b in
-               zip(camera["reference_box_cxcywh"], (x + w / 2, y + h / 2, w, h), strict=True)):
-            raise ValueError("La caja de referencia no coincide con la anotación real")
+def article(root, case, index, *, triptych=False):
+    if triptych and not case.get("baseline"):
+        raise ValueError("El tríptico requiere una versión anterior en baseline")
+    plant = case.get("view") == "plant"
+    photo = local(root, case["photo"], train=not plant)
+    if photo.suffix.lower() not in {".jpg", ".jpeg"}:
+        raise ValueError("Se esperaba una fotografía JPG")
+    if plant:
+        box = None
+        caption = "Planta completa"
+        caution = "La fotografía sirve de referencia para comparar el porte y la distribución de las ramas."
+    else:
+        labels = local(root, case["labels"], train=True)
+        if photo.stem != labels.stem or labels.suffix.lower() != ".txt":
+            raise ValueError("La foto JPG y el TXT de train deben compartir nombre")
+        row = case["row"]
+        box = real_box(labels, row)
+        caption = f"{photo.name} · Anotación {row + 1}"
+        caution = "El capacho de campo y el simulado son distintos. El aspecto del cáliz no confirma la madurez del fruto."
+    image = preview(photo)
+    frame_ratio = image[1] / image[2] if plant else 4 / 3
+    real = panel(image, box, "FOTO REAL", caption, frame_ratio)
+    render, capture = rendered(local(root, case["render"]), box, frame_ratio, triptych=triptych)
     baseline = ""
     if case.get("baseline"):
-        baseline, prior = rendered(local(root, case["baseline"]), previous=True)
-        if not same_camera(camera, prior["camera"]):
+        baseline, prior = rendered(local(root, case["baseline"]), box, frame_ratio,
+                                   previous=True, triptych=triptych)
+        if not same_camera(capture["camera"], prior["camera"]):
             raise ValueError("La versión anterior debe conservar la cámara y el objetivo")
-        if not capture.get("morphology_sha256") or capture["morphology_sha256"] != prior.get("morphology_sha256"):
+        if (not capture.get("morphology_sha256") or capture["morphology_sha256"] != prior.get("morphology_sha256")
+                or capture["seed"] != prior["seed"]):
             raise ValueError("La versión anterior debe conservar el árbol morfológico")
-    note = escape(case.get("note", ""))
-    return f"""<article id="case-{index}" class="{'paired' if baseline else ''}">
+    layout = "triptych" if triptych else "paired" if baseline else "single"
+    comparisons = baseline + render if triptych else render + baseline
+    comments = "".join(
+        f"<aside><b>{label}</b> {escape(case[key])}</aside>"
+        for key, label in (("observation", "Observación"), ("note", "Para revisar")) if case.get(key)
+    )
+    return f"""<article id="case-{index}" class="{layout} {'plant' if plant else 'detail'}">
     <h2>{index:02d} · {escape(case['title'])}</h2>
-    <div class="pair">{real}{render}{baseline}</div>
-    <aside><b>Para revisar</b> {note}</aside>
-    <p class="fine">Los capachos pertenecen a plantas distintas. El aspecto del cáliz no confirma la madurez del fruto.</p>
+    <div class="pair" style="--ratio:{frame_ratio:.8f}">{real}{comparisons}</div>
+    <div class="review">{comments}</div>
+    <p class="fine">{caution}</p>
     </article>"""
 
 
@@ -144,7 +189,11 @@ def build_gallery(manifest: Path, output: Path):
     if output.exists():
         raise FileExistsError(output)
     manifest = local(Path.cwd(), str(manifest))
-    cases = json.loads(manifest.read_text(encoding="utf-8-sig"))["cases"]
+    spec = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    layout = spec.get("layout", "pair")
+    if layout not in ("pair", "triptych"):
+        raise ValueError("El formato debe ser pair o triptych")
+    cases = spec["cases"]
     if not isinstance(cases, list) or not cases:
         raise ValueError("Se requiere al menos una comparación")
     pages, buttons = [], []
@@ -152,7 +201,7 @@ def build_gallery(manifest: Path, output: Path):
         try:
             if not isinstance(case["title"], str) or not case["title"].strip():
                 raise ValueError("Falta el título")
-            pages.append(article(manifest.parent, case, index))
+            pages.append(article(manifest.parent, case, index, triptych=layout == "triptych"))
             buttons.append(f'<button aria-controls="case-{index}">{index:02d} · {escape(case["title"])}</button>')
         except (KeyError, ValueError, OSError, TypeError, AttributeError) as exc:
             raise ValueError(f"Caso {index} — {exc}") from exc
@@ -166,24 +215,32 @@ HEADER = """<!doctype html>
 <title>Uchuva · Revisión de campo</title>
 <style>
 *{box-sizing:border-box}
-body{margin:auto;max-width:1740px;padding:2.2vw 3vw;background:#f7f6ef;color:#183d34;font:16px/1.4 system-ui,sans-serif}
+[hidden]{display:none!important}
+body{margin:auto;max-width:1840px;padding:1.3vw 2.5vw;background:#f7f6ef;color:#183d34;font:16px/1.4 system-ui,sans-serif}
 h1,h2,p,figure{margin:0}
-h1{font:normal clamp(32px,3.5vw,54px) Georgia,serif;margin:.2em 0}
-h2{font:normal 26px Georgia,serif;margin:18px 0 12px}
+h1{font:normal clamp(30px,3vw,46px) Georgia,serif;margin:.12em 0}
+h2{font:normal 26px Georgia,serif;margin:12px 0}
 small,figcaption b{font-size:13px;font-weight:750;letter-spacing:.1em}
 nav,.tools,figcaption{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-nav{padding:20px 0 14px}
-.tools{border-block:1px solid #cad0bf;padding:10px 0;gap:20px}
-button{border:1px solid #b7c4b7;background:transparent;border-radius:8px;padding:9px 14px;color:inherit;font:inherit;cursor:pointer}
+nav{padding:14px 0 10px}
+.tools{border-block:1px solid #cad0bf;padding:7px 0;gap:20px}
+button{border:1px solid #b7c4b7;background:transparent;border-radius:8px;padding:7px 12px;color:inherit;font:inherit;cursor:pointer}
 button:hover{background:#e2ecd9}
 button[aria-pressed=true]{background:#154d3e;color:white;border-color:#154d3e}
 label{display:inline-flex;gap:8px;align-items:center;cursor:pointer}
 input{accent-color:#154d3e}
 output{font-variant-numeric:tabular-nums;min-width:40px}
-.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.triptych .pair{grid-template-columns:repeat(3,minmax(0,1fr))}
+.plant .pair{--height:clamp(300px,100vh - 305px,850px);margin:auto;
+             max-width:calc(2 * var(--ratio) * var(--height) + 16px)}
+.triptych.plant .pair{max-width:calc(3 * var(--ratio) * var(--height) + 32px)}
 figcaption{justify-content:space-between;background:#164438;color:white;padding:10px 14px;border-radius:10px 10px 0 0}
-.new figcaption,.old figcaption{background:#80451f}
-.frame{aspect-ratio:4/3;background:#202723;display:grid;place-items:center;overflow:hidden;
+.new figcaption{background:#80451f}
+.old figcaption{background:#435568}
+.triptych figcaption{flex-wrap:nowrap;white-space:nowrap;font-size:14px}
+.triptych figcaption span{overflow:hidden;text-overflow:ellipsis}
+.frame{aspect-ratio:var(--ratio);background:#202723;display:grid;place-items:center;overflow:hidden;
        grid-template:minmax(0,1fr)/minmax(0,1fr)}
 .picture{position:relative}
 img{display:block;width:100%;height:auto}
@@ -191,30 +248,36 @@ i{display:none;position:absolute;outline:2px solid #ffdc53;box-shadow:0 0 0 3px 
 .boxes i{display:block}
 footer,.fine{font-size:14px;color:#465e53}
 footer{padding-top:6px}
-aside{background:#e7ecdf;padding:15px 18px;margin:18px 0 10px;border-left:4px solid #617338}
+.review{display:flex;gap:16px;margin:14px 0 10px}
+aside{flex:1;background:#e7ecdf;padding:12px 16px;border-left:4px solid #617338}
+aside+aside{background:#f2eada;border-color:#a76132}
 aside b{margin-right:10px}
-.old,.previous .paired .new{display:none}
+.paired .old,.previous .paired .new{display:none}
 .previous .paired .old{display:block}
 @media screen{article:not(.active){display:none}}
-@media screen and (max-width:760px){.pair{grid-template-columns:1fr}.tools{gap:12px}}
+@media screen and (max-width:760px){
+ .pair,.triptych .pair{grid-template-columns:1fr}.tools{gap:12px}.review{flex-direction:column}
+ .plant .pair,.triptych.plant .pair{max-width:calc(var(--ratio) * 78vh)}
+}
 @page{size:A4 landscape;margin:10mm}
 @media print{
  body{padding:0;background:white;font-size:11pt;print-color-adjust:exact}
  header{display:none}
  article{break-inside:avoid;break-after:page}article:last-of-type{break-after:auto}
+ .plant .pair{--height:105mm}
  .picture{transform:none!important}
  h2{margin-top:0}figcaption{color:black;background:none!important;border-top:1px solid}
 }
 </style></head><body>
 <header><small>PHYSALIS PERUVIANA · REVISIÓN VISUAL</small>
 <h1>La uchuva en campo y en Blender</h1>
-<p>Omar, compara el porte, los capachos y la luz. ¿Qué cambiarías para que la planta simulada se parezca más a las de campo?</p>
+<p>Omar, ¿qué cambiarías para que la planta simulada se parezca más a las que ves en campo?</p>
 <nav aria-label="Elegir comparación">"""
 
 TOOLS = """</nav><div class="tools">
-<label>Ampliar ambas <input type="range" id="zoom" min="1" max="3" step=".25" value="1"><output id="level"></output></label>
-<label><input type="checkbox" id="boxes">Marcar capachos</label>
-<button id="prior" aria-pressed="false">Ver versión anterior</button>
+<label>Ampliar vistas <input type="range" id="zoom" min="1" max="3" step=".25" value="1"><output id="level"></output></label>
+<label id="box-control" hidden><input type="checkbox" id="boxes">Marcar capachos</label>
+<button id="prior" hidden aria-pressed="false">Ver versión anterior</button>
 <button id="print">Imprimir comparaciones</button>
 </div></header>"""
 
@@ -227,6 +290,7 @@ function select(i) {
   tabs.forEach((tab,n) => tab.setAttribute('aria-pressed',n===i));
   pages.forEach((page,n) => page.classList.toggle('active',n===i));
   prior.hidden = !pages[i].classList.contains('paired');
+  get('box-control').hidden = pages[i].classList.contains('plant');
 }
 function enlarge() {
   const z = +get('zoom').value, limit = (z-1)/2;

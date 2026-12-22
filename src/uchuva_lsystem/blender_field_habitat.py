@@ -19,7 +19,7 @@ _GREEN = (
 )
 
 
-def _soil(material, seed):
+def _soil(material, seed, mixed_bed=False):
     """Introduce exposed earth beyond the bed, keeping existing litter and bump."""
     nodes, links = material.node_tree.nodes, material.node_tree.links
     color = next(n for n in nodes if n.type == "BSDF_PRINCIPLED").inputs["Base Color"]
@@ -58,6 +58,28 @@ def _soil(material, seed):
     links.new(previous, mix.inputs[1])
     links.new(tones.outputs["Color"], mix.inputs[2])
     links.new(mix.outputs[0], color)
+    if mixed_bed:
+        # Keep earth visible between tufts. The distant soil used to lose
+        # most surface detail to a uniform, glossy green layer.
+        bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+        bsdf.inputs["Specular IOR Level"].default_value = .12
+        grain = nodes.new("ShaderNodeTexNoise")
+        grain.inputs["Scale"].default_value = 3.8
+        grain.inputs["Detail"].default_value = 7
+        grain.inputs["Roughness"].default_value = .69
+        links.new(offset.outputs[0], grain.inputs["Vector"])
+        patches = nodes.new("ShaderNodeValToRGB")
+        shades = patches.color_ramp.elements
+        shades[0].position, shades[0].color = .29, (.009, .005, .003, 1)
+        shades[1].position, shades[1].color = .71, (.237, .176, .093, 1)
+        shades.new(.457).color = (.036, .016, .008, 1)
+        shades.new(.552).color = (.098, .064, .029, 1)
+        links.new(grain.outputs["Fac"], patches.inputs[0])
+        cover = nodes.new("ShaderNodeMixRGB")
+        cover.inputs[0].default_value = .73
+        links.new(mix.outputs[0], cover.inputs[1])
+        links.new(patches.outputs[0], cover.inputs[2])
+        links.new(cover.outputs[0], color)
 
 
 def _tufts(rng, *, distant, low=False):
@@ -89,7 +111,7 @@ def _tufts(rng, *, distant, low=False):
             yield x, y, height, hue, dry
 
 
-def _add_band(seed, vertices, faces, colors, *, distant, low=False):
+def _add_band(seed, vertices, faces, colors, *, distant, low=False, mixed_bed=False):
     # Independent streams keep the foreground invariant under the distant LOD.
     stream = "field-fringe" if distant else "field-understory"
     if low:
@@ -125,6 +147,16 @@ def _add_band(seed, vertices, faces, colors, *, distant, low=False):
             brightness = rng.uniform(0.64, 1.45)
             bend = rng.uniform(0.18, 0.96)
             twist = rng.uniform(-0.73, 0.73)
+            if mixed_bed:
+                # Smaller recumbent blades beyond the root bed. Preserve
+                # the original sampling stream, distribution and face count.
+                width *= .41 if distant else .71
+                h *= .28 if distant else .70
+                brightness *= .76
+                bend *= 1.20
+                reach *= .48 if distant else .91
+                if i == 0 and not rosette:
+                    tint = (.21, .089, .031)
             for row, (t, breadth) in enumerate(profile):
                 along = reach * t * (0.14 + 0.86 * t)
                 z = h * t * (1 + bend * (1 - t))
@@ -145,13 +177,13 @@ def _add_band(seed, vertices, faces, colors, *, distant, low=False):
     return dict(tufts=tufts, grass_blades=narrow, broad_blades=broad)
 
 
-def _vegetation(seed, *, distant=True):
+def _vegetation(seed, *, distant=True, mixed_bed=False):
     vertices, faces, colors = [], [], array("f")
-    counts = _add_band(seed, vertices, faces, colors, distant=False)
+    counts = _add_band(seed, vertices, faces, colors, distant=False, mixed_bed=mixed_bed)
     counts["root_band_m"] = [0.9, 3.0]
     if distant:
         start = len(faces)
-        far = _add_band(seed, vertices, faces, colors, distant=True)
+        far = _add_band(seed, vertices, faces, colors, distant=True, mixed_bed=mixed_bed)
         counts["distant"] = dict(**far, root_band_m=[3.0, 8.0], faces=len(faces) - start)
     return vertices, faces, colors, counts
 
@@ -257,16 +289,16 @@ def _shade_bed(objects, seed):
     return shaded
 
 
-def enrich_ground(terrain, seed, *, distant=True):
+def enrich_ground(terrain, seed, *, distant=True, mixed_bed=False):
     """Extend the existing soil material and add one background mesh."""
     import bpy
 
-    _soil(terrain.active_material, seed)
+    _soil(terrain.active_material, seed, mixed_bed)
     bed_patches = _shade_bed(bpy.context.scene.objects, seed)
-    vertices, faces, colors, counts = _vegetation(seed, distant=distant)
+    vertices, faces, colors, counts = _vegetation(seed, distant=distant, mixed_bed=mixed_bed)
     # The short, recumbent blades break up the gap between the existing
     # compact vegetation patches and the taller outer grasses.
-    bed = _add_band(seed, vertices, faces, colors, distant=False, low=True)
+    bed = _add_band(seed, vertices, faces, colors, distant=False, low=True, mixed_bed=mixed_bed)
     counts["low_band"] = dict(**bed, root_band_m=[1.9 / 8, 8.5 / 8])
     mesh = bpy.data.meshes.new("uchuva_field_pasture")
     mesh.from_pydata(vertices, [], faces)
@@ -286,8 +318,11 @@ def enrich_ground(terrain, seed, *, distant=True):
     tint.layer_name = _TINT
     bsdf = nodes["Principled BSDF"]
     bsdf.inputs["Roughness"].default_value = 0.72
+    if mixed_bed:
+        bsdf.inputs["Specular IOR Level"].default_value = .18
     links.new(tint.outputs["Color"], bsdf.inputs["Base Color"])
     mesh.materials.append(material)
-    return dict(version="field-understory/1", seed=seed, status="engineering_heuristic",
+    return dict(version="field-understory/2" if mixed_bed else "field-understory/1",
+                seed=seed, status="engineering_heuristic",
                 mesh=obj.name, faces=len(faces), bed_patches_shaded=bed_patches, **counts,
                 mask="background_depth_only", crop_geometry_modified=False)

@@ -26,7 +26,7 @@ from .scene import CultivationScene, PlantInstance
 from .validation import validate_morphology_tree
 
 
-def _environment(seed, assets, light, *, pasture=False):
+def _environment(seed, assets, light, *, pasture=False, mixed_bed=False):
     import bpy
     # The root and the simulator bed share z=0. Flatten only the surrounding
     # soil and weeds, before building any part of the plant.
@@ -64,7 +64,7 @@ def _environment(seed, assets, light, *, pasture=False):
     if pasture:
         from .blender_field_habitat import enrich_ground
 
-        habitat = enrich_ground(terrain, seed)
+        habitat = enrich_ground(terrain, seed, mixed_bed=mixed_bed)
     profile = apply_lighting_profile(light, seed)
     # Convert actual solar angles to a direction *towards* the sun. The
     # source helper's Euler X convention otherwise swaps elevation and zenith.
@@ -105,7 +105,8 @@ def _frame_offset(points, frame_box, focal_ratio, aspect):
     return mid_x - distance * slope_x, mid_y - distance * slope_y, distance
 
 
-def _camera(objects, view, azimuth, width, height, target_id, frame_box, elevation, fstop):
+def _camera(objects, view, azimuth, width, height, target_id, frame_box, elevation, fstop,
+            plant_frame=None):
     import bpy
     from mathutils import Vector
 
@@ -124,7 +125,7 @@ def _camera(objects, view, azimuth, width, height, target_id, frame_box, elevati
     camera.rotation_euler = rotation.to_euler()
     data.sensor_fit = "HORIZONTAL"
     data.sensor_width, data.clip_start, data.clip_end = 36, 0.008, 300
-    data.lens = 45 if view == "plant" else 58
+    data.lens = 32 if plant_frame else (45 if view == "plant" else 58)
     picked = None
     if view == "plant":
         points = [o.matrix_world @ Vector(corner) for o in objects
@@ -172,7 +173,15 @@ def _camera(objects, view, azimuth, width, height, target_id, frame_box, elevati
         data.dof.aperture_blades = 7
     if fstop is not None:
         data.dof.aperture_fstop = fstop
-    if frame_box:
+    if plant_frame:
+        # Fit the plant (including its root), never the extent of the trellis.
+        # Use the frame of the undeformed plant to compare surface profiles.
+        points = [rotation.inverted() @ (p - center) for p in points]
+        offset = _frame_offset(points, plant_frame, data.lens / data.sensor_width, width / height)
+        distance = offset[2]
+        camera.location = center + rotation @ Vector(offset)
+        data.dof.focus_distance = distance
+    elif frame_box:
         subject = next(obj for obj in candidates if obj["uchuva_reproductive_id"] == picked)
         transform = rotation.inverted().to_matrix() @ subject.matrix_world.to_3x3()
         points = [transform @ v.co for v in subject.data.vertices]
@@ -185,7 +194,8 @@ def _camera(objects, view, azimuth, width, height, target_id, frame_box, elevati
     bpy.context.view_layer.update()
     return camera, dict(view=view, azimuth_deg=azimuth, target_reproductive_id=picked,
                         elevation_deg=math.degrees(math.atan(slope)), reference_box_cxcywh=frame_box,
-                        focus_distance_bu=distance, **camera_metadata(camera, width, height))
+                        focus_distance_bu=distance, **({"plant_frame_cxcywh": plant_frame} if plant_frame else {}),
+                        **camera_metadata(camera, width, height))
 
 
 def _settings(scene, seed, width, height, samples, device):
@@ -239,7 +249,7 @@ def _exposure_correction(median, maximum_ev):
     return max(-1.5, min(maximum_ev, 2.3 * math.log2((115 / 255) / max(0.02, median))))
 
 
-def _expose(scene, path, *, maximum_ev):
+def _expose(scene, path, *, maximum_ev, whole_frame=False):
     """Meter the rendered frame, without consulting labels or moving the camera."""
     import bpy
     image = bpy.data.images.load(str(path), check_existing=False)
@@ -248,9 +258,11 @@ def _expose(scene, path, *, maximum_ev):
         w, h = image.size
         pixels = array("f", [0]) * (w * h * 4)
         image.pixels.foreach_get(pixels)
-        # Sample the central portion, leaving headroom for skies and deep shadows.
-        offsets = (4 * (x + w * y) for y in range(h // 8, h * 7 // 8, 5)
-                   for x in range(w // 8, w * 7 // 8, 5))
+        # For a whole bush, the brighter sky and soil around the canopy
+        # belong in the meter. The previous centre crop favoured deep shade.
+        x0, y0 = (0, 0) if whole_frame else (w // 8, h // 8)
+        x1, y1 = (w, h) if whole_frame else (w * 7 // 8, h * 7 // 8)
+        offsets = (4 * (x + w * y) for y in range(y0, y1, 5) for x in range(x0, x1, 5))
         median = statistics.median(0.299 * pixels[i] + 0.587 * pixels[i + 1] +
                                    0.114 * pixels[i + 2] for i in offsets)
     finally:
@@ -259,11 +271,13 @@ def _expose(scene, path, *, maximum_ev):
     scene.view_settings.exposure += delta
     bpy.data.images["Render Result"].save_render(str(path), scene=scene)
     return dict(initial_median_srgb=median, correction_ev=delta, maximum_ev=maximum_ev,
+                region="full" if whole_frame else "central",
                 final_ev=scene.view_settings.exposure, status="engineering_heuristic")
 
 
 def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth, target_id,
-                 width, samples, device, surface, frame_box=None, elevation=None, fstop=None):
+                 width, samples, device, surface, frame_box=None, elevation=None, fstop=None,
+                 plant_frame=None, height=None):
     import bpy
 
     if not bpy.app.background:
@@ -276,6 +290,10 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
         raise ValueError("Elige detail o branch para indicar una unidad")
     if frame_box is not None and not target_id:
         raise ValueError("Indica --target-id para repetir un encuadre")
+    if plant_frame is not None and view != "plant":
+        raise ValueError("El encuadre de arbusto requiere --view plant")
+    if height is not None and not 128 <= height <= 2048:
+        raise ValueError("Se requiere una altura de 128 a 2048 píxeles")
     if elevation is not None and not -80 <= elevation <= 80:
         raise ValueError("La elevación debe estar entre −80 y 80 grados")
     if fstop is not None and not 0.1 <= fstop <= 128:
@@ -293,10 +311,11 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
     output.mkdir(parents=True)
     cleanup_scene(include_hidden=True)
     scene = bpy.context.scene
-    height = round(0.75 * width)
+    height = height if height is not None else round(0.75 * width)
     _settings(scene, plant.seed, width, height, samples, device)
-    detailed = surface == "field_v2"
-    terrain, environment = _environment(plant.seed, assets, light, pasture=detailed)
+    folded = surface == "field_v3"
+    detailed = folded or surface == "field_v2"
+    terrain, environment = _environment(plant.seed, assets, light, pasture=detailed, mixed_bed=folded)
     materials = create_project_materials(plant.seed)
     layout = CultivationScene("field", VERSION, plant.seed, [PlantInstance(PLANT_ID, plant.seed)],
                               support_system=field_support(plant))
@@ -307,15 +326,26 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
         from .blender_field_surface import prepare_field_detail
 
         environment["organ_surfaces"] = prepare_field_detail(plant, objects, materials)
-    if surface in {"field", "field_v2"}:
-        apply_field_surfaces(materials, detailed=detailed)
+    if detailed or surface == "field":
+        apply_field_surfaces(materials, detailed=detailed, folded=folded)
         shape_field_flowers(objects, materials["flower"], detailed=detailed)
     support = create_cultivation_supports(layout, materials)
     bpy.context.view_layer.update()
+    framing = list(objects)
+    if view == "plant" and not plant_frame:
+        framing.extend(o for o in scene.objects if o.get("uchuva_plant_role") == "support")
+    camera, pose = _camera(framing, view, azimuth, width, height, target_id, frame_box,
+                           elevation, fstop, plant_frame)
     centers = {o["uchuva_reproductive_id"]: [v * common["metres_per_scene_unit"]
                                            for v in o.matrix_world.translation]
                for o in objects if o.get("uchuva_semantic_class") == "calyx"}
-    audit = _audit(plant, layout, terrain, objects)
+    if folded:
+        from .blender_field_form import shape_and_audit
+
+        audit, environment["form"] = shape_and_audit(
+            plant, objects, lambda: _audit(plant, layout, terrain, objects))
+    else:
+        audit = _audit(plant, layout, terrain, objects)
     if detailed:
         from .blender_field_detail import add_pubescence
 
@@ -326,15 +356,15 @@ def render_field(plant_path: Path, output: Path, *, view, light, assets, azimuth
     if (audit["orientation"]["status"] != "valid"
             or audit["orientation"]["checked_count"] != len(centers)):
         raise ValueError("Revisar orientación y uniones de los capachos")
-    if view == "plant":
-        objects.extend(o for o in scene.objects if o.get("uchuva_plant_role") == "support")
-    camera, pose = _camera(objects, view, azimuth, width, height, target_id, frame_box, elevation, fstop)
     geometry = binary_geometry_digest(scene)
     scene.render.filepath = str((output / "rgb.png").resolve())
     bpy.ops.render.render(write_still=True)
     # The denser understory and graded leaf albedo darken the development
     # frames. Keep the old ceiling for the paired control.
-    environment["metering"] = _expose(scene, Path(scene.render.filepath), maximum_ev=3.0 if detailed else 2.25)
+    wide = folded and view == "plant"
+    maximum_ev = 1.8 if wide else (3.0 if detailed else 2.25)
+    environment["metering"] = _expose(scene, Path(scene.render.filepath), maximum_ev=maximum_ev,
+                                     whole_frame=wide)
     camera.data.dof.use_dof = False
     with CaptureSession(scene, {}, {}, 0, camera) as session:
         mask = session.mask(camera, output, width=width, height=height)

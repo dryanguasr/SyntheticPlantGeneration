@@ -44,8 +44,11 @@ class PhotoGalleryTests(unittest.TestCase):
     def capture(self, folder):
         (self.root / folder / "capture.json").write_text(json.dumps(self.info), encoding="utf-8")
 
-    def generate(self, *cases):
-        self.manifest.write_text(json.dumps({"cases": cases}), encoding="utf-8")
+    def generate(self, *cases, layout=None):
+        spec = {"cases": cases}
+        if layout is not None:
+            spec["layout"] = layout
+        self.manifest.write_text(json.dumps(spec), encoding="utf-8")
         build_gallery(self.manifest, self.output)
         return self.output.read_text(encoding="utf-8")
 
@@ -103,4 +106,86 @@ class PhotoGalleryTests(unittest.TestCase):
         Image.new("RGB", (101, 80)).save(self.root / "now/rgb.png")
         with self.assertRaisesRegex(ValueError, "dimensiones"):
             self.generate(self.case)
+        self.assertFalse(self.output.exists())
+
+    def test_triptych_keeps_both_silhouettes_and_validates_both_references(self):
+        case = dict(self.case, baseline="old", observation="Textura <hoja>")
+        self.info["camera"]["reference_box_cxcywh"] = [.1, .1, .1, .1]
+        self.capture("old")
+        with self.assertRaisesRegex(ValueError, "anotación"):
+            self.generate(case, layout="triptych")
+        self.info["camera"]["reference_box_cxcywh"] = [.6, .3, .2, .4]
+        self.capture("now")
+        self.info["instances"]["9"]["bbox_xywh"] = [8, 20, 24, 16]
+        self.capture("old")
+        page = self.generate(case, layout="triptych")
+        self.assertIn('class="triptych detail"', page)
+        self.assertEqual(re.findall("<figcaption><b>(.*?)</b>", page),
+                         ["FOTO REAL", "BLENDER · ANTERIOR", "BLENDER · ACTUAL"])
+        self.assertEqual(page.count("data:image/jpeg;base64,"), 3)
+        self.assertEqual(page.count('data-x="0.6" data-y="0.3"'), 3)
+        self.assertIn("left:8.000000%;top:25.000000%;width:24.000000%;height:20.000000%", page)
+        self.assertIn("left:5.000000%;top:15.000000%;width:30.000000%;height:25.000000%", page)
+        self.assertIn("Textura &lt;hoja&gt;", page)
+        self.assertIn("Luz &amp; sombra", page)
+
+    def make_plant(self):
+        self.info["camera"].update(view="plant", target_reproductive_id=None,
+                                   reference_box_cxcywh=None, plant_frame_cxcywh=[.5, .5, .6, .7])
+        del self.info["instances"]
+        for folder in ("now", "old"):
+            self.capture(folder)
+        Image.new("RGB", (150, 200)).save(self.root / "arbusto.jpg")
+        return dict(title="Espaldera", view="plant", photo="arbusto.jpg", render="now", baseline="old",
+                    observation="Ramas erguidas", note="¿Qué poda usarías?")
+
+    def test_plant_views_center_zoom_without_boxes_or_maturity_claims(self):
+        case = self.make_plant()
+        page = self.generate(case, dict(case, photo=self.case["photo"]), layout="triptych")
+        self.assertEqual(page.count('class="triptych plant"'), 2)
+        self.assertEqual(page.count('data-x="0.5" data-y="0.5"'), 6)
+        self.assertIn("--ratio:0.75000000", page)
+        self.assertIn("Ramas erguidas", page)
+        self.assertIn("¿Qué poda usarías?", page)
+        for unwanted in ("<i style=", "madurez", "El capacho ocupa", "Anotación"):
+            self.assertNotIn(unwanted, page)
+
+    def test_plant_frames_fill_matching_portrait_and_widescreen_panels(self):
+        case = self.make_plant()
+        cases = []
+        for width, height in [(120, 160), (160, 90)]:
+            self.info["camera"].update(width=width, height=height)
+            frame = Image.new("RGB", (width, height))
+            photo = f"arbusto_{width}.jpg"
+            frame.save(self.root / photo)
+            for variant in ("prior", "latest"):
+                folder = f"{variant}_{width}"
+                (self.root / folder).mkdir()
+                frame.save(self.root / folder / "rgb.png")
+                self.capture(folder)
+            cases.append(dict(case, photo=photo, render=f"latest_{width}", baseline=f"prior_{width}"))
+        page = self.generate(*cases, layout="triptych")
+        self.assertIn("--ratio:0.75000000", page)
+        self.assertIn("--ratio:1.77777778", page)
+        self.assertEqual(page.count('class="picture" style="width:100.000000%"'), 6)
+
+    def test_plant_triptych_still_requires_source_camera_and_training_safeguards(self):
+        case = self.make_plant()
+        for source in ("val", "test", "Validation"):
+            with self.assertRaisesRegex(ValueError, "evaluación"):
+                self.generate(dict(case, photo=f"{source}/arbusto.jpg"), layout="triptych")
+        with self.assertRaisesRegex(ValueError, "baseline"):
+            self.generate(dict(case, baseline=None), layout="triptych")
+        self.info["morphology_sha256"] = "b" * 64
+        self.capture("old")
+        with self.assertRaisesRegex(ValueError, "árbol"):
+            self.generate(case, layout="triptych")
+        self.info["camera"]["intrinsic_matrix"][0][0] += 1
+        self.capture("old")
+        with self.assertRaisesRegex(ValueError, "cámara"):
+            self.generate(case, layout="triptych")
+        self.info["camera"]["target_reproductive_id"] = "unit_b"
+        self.capture("old")
+        with self.assertRaisesRegex(ValueError, "sin objetivo"):
+            self.generate(case, layout="triptych")
         self.assertFalse(self.output.exists())

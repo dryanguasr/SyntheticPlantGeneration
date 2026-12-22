@@ -8,6 +8,25 @@ from uchuva_lsystem.blender_field_habitat import _bed_attributes, _tufts, _veget
 
 
 class FieldHabitatTests(unittest.TestCase):
+    def test_mixed_bed_keeps_roots_and_mesh_budget_while_lowering_grass(self):
+        from array import array
+        from uchuva_lsystem.blender_field_habitat import _add_band
+
+        for distant, low in ((True, False), (False, True)):
+            before, after = [], []
+            for mixed, vertices in ((False, before), (True, after)):
+                faces, colors = [], array("f")
+                info = _add_band(17, vertices, faces, colors, distant=distant,
+                                 low=low, mixed_bed=mixed)
+                if not mixed:
+                    expected = info, len(faces), len(colors)
+                self.assertEqual((info, len(faces), len(colors)), expected)
+            self.assertTrue(all(0 <= new[2] <= old[2] + 1e-8
+                                for old, new in zip(before, after, strict=True)))
+            for vertices in (before, after):
+                self.assertGreater(sum(p[2] == 0 for p in vertices), 0)
+            self.assertLess(max(p[2] for p in after), max(p[2] for p in before))
+
     def test_existing_bed_point_order_including_kikuyu_runners(self):
         for family, size, first_blade in (
             ("lolium_perenne_like", 11 * 6, (0, 1, 1, 0, 1, 0)),

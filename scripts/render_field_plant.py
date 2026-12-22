@@ -21,9 +21,12 @@ def main():
                         help="Centro y tamaño relativos de referencia. Requiere --target-id.")
     parser.add_argument("--fstop", type=float, help="Apertura en la escala interna de Blender")
     parser.add_argument("--target-id", help="ID local de unidad reproductiva para mantener el sujeto")
+    parser.add_argument("--plant-frame", nargs=4, type=float, metavar=("CX", "CY", "W", "H"),
+                        help="Centro y tamaño relativos del arbusto, excluyendo tutores. Solo para plant.")
     parser.add_argument("--light", choices=LIGHTING_PROFILES, default="clear_midday")
-    parser.add_argument("--surface", choices=("field_v2", "field", "original"), default="field_v2")
+    parser.add_argument("--surface", choices=("field_v3", "field_v2", "field", "original"), default="field_v3")
     parser.add_argument("--width", type=int, default=960)
+    parser.add_argument("--height", type=int, help="Alto en píxeles. Por defecto se usa formato 4:3.")
     parser.add_argument("--samples", type=int, default=32)
     parser.add_argument("--device", choices=("CPU", "CUDA", "OPTIX"), default="CPU")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])

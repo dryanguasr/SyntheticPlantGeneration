@@ -1,5 +1,9 @@
 # Comparar una fotografía de uchuva con dos versiones de Blender
 
+La [segunda comparación](#trípticos-con-la-cámara-fija) conserva las
+cuatro cámaras y añade tres vistas de arbustos. Para repetir la primera
+comparación se deben indicar los perfiles de forma explícita.
+
 Para la revisión con Omar del 22 de diciembre de 2026 elegimos cuatro fotos
 de `train` y cuatro capachos de **una misma espaldera sintética**. Cada
 pareja conserva el cuadro completo. La caja de la foto sirve para encuadrar
@@ -29,7 +33,7 @@ desconocida incluso cuando el capacho tiene color pajizo.
   de Blender. Los colores, alturas, densidades y límites de exposición son
   `engineering_heuristic`.
 
-El perfil predeterminado `field_v2` solo afecta al intérprete de Blender.
+El perfil `field_v2` de esta primera comparación solo afecta al intérprete de Blender.
 En esta planta se orientaron 101 cálices y se asignaron 250 valores de
 senescencia. La vegetación añadida tiene 238.422 caras. La vellosidad y el
 pasto intervienen en la visibilidad sin añadir clases ni colisionadores a
@@ -134,3 +138,117 @@ La muestra se seleccionó y se usó para ajustar el render. Esta medida
 describe brillo global y no permite inferir realismo botánico, calidad de
 detección ni generalización a otras plantas o tutorados. Las imágenes
 permanecen fuera de los conjuntos de entrenamiento sintético.
+
+## Trípticos con la cámara fija
+
+En la segunda comparación, la columna izquierda corresponde a la referencia
+de entrenamiento, la central a `field_v2` y la derecha a `field_v3`, nuevo
+perfil predeterminado de `render_field_plant.py`. Se reutilizan los RGB
+anteriores de detalle. Para cada arbusto se generaron ambas versiones con
+los parámetros de la tabla siguiente. Ninguna cámara se recalcula sobre la
+silueta nueva. Los dos renders de cada caso comparten matrices, resolución,
+enfoque, apertura, luz de entrada y árbol. El ajuste automático de exposición
+sí puede variar. La cámara de las fotos reales es una aproximación visual.
+
+### Interpretación de la geometría
+
+- La planta serializada sigue definiendo los nudos, los órganos, sus
+  dimensiones nominales, sus centros y sus orientaciones. Las deformaciones
+  son `engineering_heuristic` y quedan fuera de las mallas de simulación.
+- En cálices cerrados de diez costillas se reutilizan los anillos UV,
+  con hombros por encima de la inserción, cinco lóbulos desiguales,
+  crestas alternas y un extremo desplazado. La textura vascular sigue los
+  pliegues. Se descartó dibujar una segunda vena sobre cada cresta por la
+  duplicación de líneas en 0163 y 0221.
+- En el pedicelo se conserva la distancia en línea recta entre axila e
+  inserción. La longitud de la curva es mayor y se registra el máximo
+  cociente arco/cuerda en `environment.form`. Tampoco se ha calibrado el
+  comportamiento mecánico bajo carga.
+- En hojas se desplazan vértices en Z local según el relieve entre
+  nervaduras, los márgenes y la torsión. Quedan fijos el nervio central,
+  la base, la punta y las UV. Una prueba con pliegues más fuertes generó
+  franjas y superó el presupuesto de superficie de la prueba unitaria.
+  El perfil actual reduce la amplitud y varía la continuidad de las venas.
+- Tras evaluar la malla, se restauran las superficies anteriores de los
+  órganos implicados en cruces físicos o separaciones insuficientes. Se
+  repite la auditoría hasta dos veces. Si queda una infracción, sigue
+  visible en el informe. Las cajas se miden de nuevo sobre las máscaras.
+  La oclusión fotográfica y los solapamientos hoja-hoja no activan la
+  restauración.
+
+### Repetir las vistas generales
+
+Para el caso en diagonal se utiliza la misma espaldera de los detalles.
+Las otras vistas usan una planta en V con semilla 17. La primera pasada
+de ajuste de esta V dejó una separación insuficiente. El paso opcional
+explora ángulos dentro del cono de la postura original. Solo acepta la
+mejora si la malla reconstruida pasa la auditoría. Los dos intentos
+finos de la V frondosa con semilla 42 dejaron tres separaciones fuera
+de rango y se excluyeron de la comparación.
+
+```powershell
+python scripts/generate_field_plant.py --seed 17 --training v --canopy leafy --light-azimuth-deg 225 --vigor 0.75 --output outputs/comparacion/v_17 --lod 2
+blender --background --factory-startup --python-exit-code 1 --python scripts/refine_field_plant.py -- --plant outputs/comparacion/v_17/morphology_tree_seed_17.json --output outputs/comparacion/v_17_adj --clearance --lod 2
+blender --background --factory-startup --python-exit-code 1 --python scripts/refine_field_plant.py -- --plant outputs/comparacion/v_17_adj/morphology_tree_seed_17.json --output outputs/comparacion/v_17_fine --clearance --trials 160 --fine-pedicel-step 1 --lod 2
+blender --background --factory-startup --python-exit-code 1 --python scripts/render_field_plant.py -- --plant outputs/comparacion/v_17_fine/morphology_tree_seed_17.json --output outputs/comparacion/front_campo --surface field_v3 --device OPTIX --assets outputs/assets_cache/polyhaven --view plant --width 1280 --height 720 --samples 32 --azimuth -153 --elevation 4 --fstop 5.6 --light overcast_soft --plant-frame .505 .645 .318 .670
+```
+
+El parámetro `--plant-frame CX CY W H` orienta el encuadre en fracciones
+de imagen respecto al arbusto completo. Se excluyen los tutores al
+calcular el tamaño aparente. Se usa una focal virtual de 32 mm y se
+conservan las proporciones de la planta. La caja de guía se estimó a ojo
+y no se exporta como etiqueta. Los tres casos usan luz `overcast_soft`,
+32 muestras y fotografías en `captura_20260912_v6/images/train/`.
+
+| Foto | Árbol | Píxeles | Azimut / elevación | fstop | plant-frame |
+|---|---|---|---|---|---|
+| `758bb4fce47380e5_photo.jpg` | Espaldera 42 | 900 × 1200 | 117 / 14 | 4 | .478 .48 .930 .618 |
+| `54b14999deb5ce89_f000012528.jpg` | V 17 | 1280 × 720 | -153 / 4 | 5.6 | .505 .645 .318 .670 |
+| `b5a8301471dcca22_f000006298.jpg` | V 17 | 1080 × 1080 | -15 / 12 | 4 | .285 .40 .455 .485 |
+
+Para la galería, indicar `"layout": "triptych"` en la raíz del manifiesto
+y proporcionar `baseline` y `render` por caso. Añadir `"view": "plant"`
+en cada vista general y omitir `labels` y `row`. Se admiten textos
+`observation` y `note` por caso. La lupa usa el centro de referencia de
+la foto en los tres paneles de detalle y el centro del cuadro en los
+generales. Conservar originales y derivados locales fuera de Git.
+
+### Resultados de las siete comparaciones
+
+Las cifras de la tabla son medianas de gris de 0 a 255. Se redujo cada
+cuadro RGB a 160 × 120 y después se convirtió a gris. Sirven para detectar
+desajustes de exposición en estos ejemplos seleccionados. El parecido
+de la silueta, el relieve y la curvatura se evalúa aparte con las fichas.
+
+| Toma | Foto | Anterior | Nuevo |
+|---|---:|---:|---:|
+| 0163 · capacho verde | 132 | 138 | 126 |
+| 0221 · hoja | 132 | 142 | 127 |
+| 0201 · pastos | 109 | 124 | 106 |
+| 0478 · rama | 124 | 121 | 115 |
+| Diagonal | 110 | 158 | 106 |
+| Frontal | 103 | 131 | 137 |
+| Hilera | 104 | 160 | 105 |
+
+En el primer ensayo de v3, las vistas generales dieron 156, 144 y 155.
+Medir el cuadro completo y limitar la corrección a +1,8 EV acercó la
+diagonal y la hilera a las fotos. La frontal sigue clara y se aleja
+de la referencia respecto a v2. También empeoró la diferencia de brillo
+de 0478. La copa sintética deja huecos grandes y el fondo de la hilera
+carece de las plantas vecinas y la continuidad de las cuerdas.
+
+Las 14 capturas pasaron la auditoría de malla, suelo y orientación.
+Se cotejaron las máscaras con los registros de píxeles y los centros de
+los capachos con el SDF de cada planta (diferencia máxima inferior a
+0,5 µm por conversión de coordenadas). En la espaldera se restauraron
+dos cálices y en la V dos hojas, un pedicelo y ocho cálices. Ninguno
+de los cuatro cálices elegidos para los detalles se restauró. Los
+contactos hoja-hoja pasaron de 20 a 19 en espaldera y de 25 a 26 en V.
+
+Al repetir la exposición de las tres vistas generales de v3 se obtuvieron
+las mismas máscaras, byte por byte. La huella binaria de toda la escena
+sí varió al reconstruirla. Una repetición de la V en memoria detectó
+variaciones en la malla de vellosidad y en las huellas de frutos ocultos
+y tallos con iguales coordenadas de vértices. Se verifica la identidad de
+geometría entre RGB y máscara dentro de cada captura. Queda pendiente la
+reproducción binaria de la escena completa entre ejecuciones.

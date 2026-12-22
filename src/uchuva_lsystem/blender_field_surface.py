@@ -28,7 +28,7 @@ def _map(tree, value, lo, hi, start=0.0, end=1.0):
     return node.outputs["Result"]
 
 
-def _veined_surface(material, leaf, geometry, noise, color, normal):
+def _veined_surface(material, leaf, geometry, noise, color, normal, folded):
     """Reinforce the generated vasculature in the organ's own UV frame."""
     from .blender_scene import _load_generated_texture_image
 
@@ -40,7 +40,7 @@ def _veined_surface(material, leaf, geometry, noise, color, normal):
     if leaf:
         from .blender_field_detail import blade_relief
 
-        height, signal, shading = blade_relief(tree, uv)
+        height, signal, shading = blade_relief(tree, uv, folded=folded)
         color = _multiply(tree, color, shading)
         # Both faces of the solidified blade face out. Local normal Z,
         # unlike Backfacing, distinguishes the underside after solidification.
@@ -70,6 +70,14 @@ def _veined_surface(material, leaf, geometry, noise, color, normal):
         color = _multiply(tree, color, rub)
         amount = _map(tree, signal, 0, 0.8, 0, 0.48)
         ink = (0.22, 0.255, 0.127)
+        if folded:
+            # Give the veins relief against the darker intervening tissue.
+            relief_tint = _gradient(tree, shading, (.22, .28, .24), (.75, .89, .78))
+            relief_tint.node.color_ramp.elements[0].position = .33
+            color = _multiply(tree, color, relief_tint)
+            # Thin secondaries with darkened furrows either side of the raised veins.
+            amount = _map(tree, signal, .18, .77, 0, .49)
+            height = _multiply(tree, height, shading)
     else:
         mask = nodes.new("ShaderNodeTexImage")
         mask.image = _load_generated_texture_image(
@@ -102,6 +110,14 @@ def _veined_surface(material, leaf, geometry, noise, color, normal):
             color = _multiply(tree, color, straw)
         amount = _map(tree, signal, 0.025, 0.84, 0, 0.93 if green else 0.50)
         ink = (0.022, 0.008, 0.019) if green else (0.23, 0.10, 0.032)
+        if folded:
+            # Keep the actual winding UV veins. Drawing a second straight vein
+            # over each ridge produced parallel lines in the upper lobes.
+            amount = _map(tree, signal, .014, .52, 0, .90 if green else .58)
+            if green:
+                collar.node.color_ramp.elements[0].position = .16
+                collar.node.color_ramp.elements[1].position = .31
+                color = _multiply(tree, color, _gradient(tree, v, (.87, .98, .58), (1.13, 1.19, .57)))
     veins = nodes.new("ShaderNodeMixRGB")
     links.new(amount, veins.inputs[0])
     links.new(color, veins.inputs[1])
@@ -109,6 +125,8 @@ def _veined_surface(material, leaf, geometry, noise, color, normal):
     relief = nodes.new("ShaderNodeBump")
     relief.inputs["Strength"].default_value = 0.65 if leaf else 0.27
     relief.inputs["Distance"].default_value = 0.023 if leaf else 0.0016
+    if folded:
+        relief.inputs["Distance"].default_value = .036 if leaf else .0027
     links.new(normal, relief.inputs["Normal"])
     links.new(height, relief.inputs["Height"])
     return veins.outputs[0], relief.outputs["Normal"]
@@ -141,7 +159,7 @@ def prepare_field_detail(plant, objects, materials):
                 status="engineering_heuristic")
 
 
-def _thin_surface(material, leaf, detailed):
+def _thin_surface(material, leaf, detailed, folded):
     """Retain the vascular maps, vary pigment, and scatter light on the reverse."""
     tree = material.node_tree
     nodes, links = tree.nodes, tree.links
@@ -200,7 +218,7 @@ def _thin_surface(material, leaf, detailed):
         color = _multiply(tree, color, mottling)
         relief.inputs["Strength"].default_value = 0.44 if leaf else 0.14
         relief.inputs["Distance"].default_value = 0.022 if leaf else 0.004
-        color, normal = _veined_surface(material, leaf, geometry, noise, color, normal)
+        color, normal = _veined_surface(material, leaf, geometry, noise, color, normal, folded)
         links.new(normal, bsdf.inputs["Normal"])
         bsdf.inputs["Specular IOR Level"].default_value = 0.28 if leaf else 0.17
     else:
@@ -216,19 +234,23 @@ def _thin_surface(material, leaf, detailed):
     links.new(normal, translucent.inputs["Normal"])
     mix = nodes.new("ShaderNodeMixShader")
     mix.inputs[0].default_value = 0.29 if leaf else 0.17
+    if folded and leaf:
+        mix.inputs[0].default_value = 0.18
+        bsdf.inputs["Sheen Weight"].default_value = .032
+        bsdf.inputs["Specular IOR Level"].default_value = .19
     links.new(bsdf.outputs[0], mix.inputs[1])
     links.new(translucent.outputs[0], mix.inputs[2])
     output = next(n for n in nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output)
     links.new(mix.outputs[0], output.inputs["Surface"])
 
 
-def apply_field_surfaces(materials, *, detailed=False):
+def apply_field_surfaces(materials, *, detailed=False, folded=False):
     """Update the single material shared by any aliases exactly once."""
     count = 0
     for material in set(materials.values()):
         preset = material.get("uchuva_texture_preset", "")
         if preset.startswith(("leaf_", "calyx_")):
-            _thin_surface(material, preset.startswith("leaf_"), detailed)
+            _thin_surface(material, preset.startswith("leaf_"), detailed, folded)
             count += 1
     if count < 3:
         raise ValueError("Se requieren los mapas de hojas y capachos de assets/textures/current")

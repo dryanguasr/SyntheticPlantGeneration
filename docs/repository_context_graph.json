@@ -56,7 +56,7 @@
       "id": "entrypoint.field_capture",
       "type": "entrypoint",
       "label": "Refinamiento y captura experimental de campo en Blender",
-      "summary": "Permite ajustar hojas y pedicelos con verificación posterior. Produce RGB, máscara visible por capacho y auditoría de malla. Admite encuadres guiados por cajas y comparación local con fotos de entrenamiento. Conserva madurez desconocida y revisión humana pendiente.",
+      "summary": "Permite ajustar hojas y pedicelos con verificación posterior. Produce RGB, máscara visible por capacho y auditoría de malla. Admite pliegues, cálices acanalados y pedicelos curvos tras fijar la cámara. Compara detalles y plantas completas en trípticos con fotos de entrenamiento. Conserva madurez desconocida y revisión humana pendiente.",
       "paths": [
         "scripts/render_field_plant.py",
         "scripts/refine_field_plant.py",
@@ -64,11 +64,17 @@
         "src/uchuva_lsystem/blender_field_capture.py",
         "src/uchuva_lsystem/blender_field_surface.py",
         "src/uchuva_lsystem/blender_field_detail.py",
+        "src/uchuva_lsystem/blender_field_form.py",
+        "src/uchuva_lsystem/field_leaf_folds.py",
+        "src/uchuva_lsystem/field_reproductive_form.py",
         "src/uchuva_lsystem/blender_field_habitat.py",
+        "src/uchuva_lsystem/blender_pose_repair_v2.py",
         "docs/guides/comparacion_fotografica_uchuva.md",
         "tests/check_field_capture.py",
         "tests/test_compare_field_photos.py",
         "tests/test_field_detail.py",
+        "tests/test_field_leaf_folds.py",
+        "tests/test_field_reproductive_form.py",
         "tests/test_field_habitat.py",
         "tests/test_refine_field_plant.py"
       ],
@@ -92,6 +98,22 @@
         {
           "path": "src/uchuva_lsystem/blender_field_detail.py",
           "locator": "def blade_relief"
+        },
+        {
+          "path": "src/uchuva_lsystem/blender_field_form.py",
+          "locator": "def shape_and_audit"
+        },
+        {
+          "path": "src/uchuva_lsystem/field_leaf_folds.py",
+          "locator": "def apply_leaf_folds"
+        },
+        {
+          "path": "src/uchuva_lsystem/field_reproductive_form.py",
+          "locator": "def calyx_points"
+        },
+        {
+          "path": "src/uchuva_lsystem/field_reproductive_form.py",
+          "locator": "def pedicel_rings"
         },
         {
           "path": "src/uchuva_lsystem/blender_field_habitat.py",

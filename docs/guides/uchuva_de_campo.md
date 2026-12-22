@@ -7,8 +7,9 @@ de cada órgano. Blender interpreta superficies y luz. Gazebo lee ese mismo
 disponibles.
 
 La [guía de comparación fotográfica](comparacion_fotografica_uchuva.md)
-explica cómo repetir cuatro encuadres de campo y alternar dos versiones
-del render junto a cada fotografía de entrenamiento.
+explica cómo repetir los encuadres de campo y comparar dos versiones
+del render junto a cada fotografía de entrenamiento, tanto en detalle
+como en vistas de arbustos completos.
 
 ## Generar una planta
 
@@ -71,7 +72,7 @@ python tests/check_field_capture.py outputs/campo/detalle outputs/campo/ajuste/g
 
 - El ejemplo usa CPU y entorno procedural. Para la toma cercana de referencia se añadieron `--device OPTIX --assets outputs/assets_cache/polyhaven` con el HDRI local `farmland_overcast_2k` y las texturas `brown_mud` de [Poly Haven](https://polyhaven.com/license). No hay descarga automática. También se admite CUDA.
 - La vista general usó `--view plant --light clear_midday --azimuth -64 --width 1200 --samples 40 --device OPTIX` sin recursos externos. Para una rama usar `--view branch`. La iluminación de la toma admite también `overcast_soft` y `late_afternoon` y se controla por separado del azimut de crecimiento.
-- Cycles produce `rgb.png` con AgX, enfoque selectivo, textura vascular, relieve fino y luz difusa a través de las láminas. Las flores tienen cinco lóbulos y manchas en la garganta. El perfil predeterminado `--surface field_v2` añade detalle de superficies y pasto. Para repetir las primeras tomas de campo de esta guía se debe indicar `--surface field`. La opción `--surface original` conserva materiales y flores de referencia.
+- Cycles produce `rgb.png` con AgX, enfoque selectivo, textura vascular, relieve fino y luz difusa a través de las láminas. Las flores tienen cinco lóbulos y manchas en la garganta. El perfil predeterminado `--surface field_v3` añade pliegues, cálices con inserción hundida, pedicelos curvos y más tierra visible. El perfil `field_v2` reproduce las superficies y el pasto de la primera comparación. Para repetir las primeras tomas de campo de esta guía se debe indicar `--surface field`. La opción `--surface original` conserva materiales y flores de referencia.
 - `capture.json` guarda la cámara, el digest del árbol, la ruta de la máscara y las cajas visibles `[x, y, ancho, alto]` en píxeles desde arriba a la izquierda. La máscara por ID utiliza la misma geometría sin desenfoque. El script de comprobación requiere Pillow del entorno de visión y vuelve a leer todos los píxeles. Compara los centros de **todos** los capachos con el SDF mediante `identity.json`.
 - `mesh_audit.json` distingue colisiones físicas, separaciones, solapamientos entre hojas y contacto intencional. Revisar el informe antes de reutilizar una vista. La prueba no cubre exhaustivamente flores, contención de la baya ni contactos con malezas. La visibilidad de un capacho se obtiene por proyección. Una caja parcialmente llena no mide oclusión.
 - En `detail` y `branch` la selección automática favorece grupos con el centro de un capacho a la vista. Es un sesgo de inspección. Para conservar el sujeto aun cuando se oculte, usar `--target-id` con el `unit_id` de la captura. La apariencia sintética del cáliz queda separada de la madurez del fruto, que sigue como `unknown`. No se asigna clase de entrenamiento y la revisión humana sigue pendiente.
